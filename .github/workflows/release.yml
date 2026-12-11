@@ -1,13 +1,16 @@
 name: release
-# Every push to main builds runtara-runner-kvm-<commit12>.tar.gz (the runner,
-# its helper, the helper's unit, LICENSE and SHA256SUMS, under one directory
-# named for the build) and adds it, with its .sha256 and an attestation, to
-# the rolling `dev` pre-release, whose tag moves to that commit. The newest 10
-# commits' builds and every one of the last 7 days are kept (at most 100).
-# The sandbox it runs on is Fenders', of the commit revisions.env names.
+# Linux x86-64 builds of runtara-runner-kvm, ready to run, no compile needed:
+# - every push to main: runtara-runner-kvm-<commit12>.tar.gz on the rolling `dev`
+#   pre-release (the newest 10 commits' builds and every one of the last 7
+#   days are kept, at most 100);
+# - a tag vX.Y.Z: the release vX.Y.Z, with runtara-runner-kvm-X.Y.Z.tar.gz.
+# Each holds the runner, its helper and the helper's systemd unit, LICENSE, revisions.env and SHA256SUMS
+# under one directory named for the build, with its .sha256 and an
+# attestation. Built on Ubuntu 22.04: it runs where glibc is 2.35 or newer.
 on:
   push:
     branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 # Queue rather than cancel: an interrupted publish leaves a partial release.
 concurrency:
   group: release-${{ github.ref }}
@@ -16,7 +19,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     permissions:
       contents: write
       id-token: write
@@ -29,23 +32,26 @@ jobs:
       - name: Version
         id: version
         run: |
-          echo "commit=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
-          echo "version=build-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "name=${GITHUB_REF_runtara-runner-kvm#v}" >> "$GITHUB_OUTPUT"
+            echo "release=${GITHUB_REF_runtara-runner-kvm}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+            echo "release=dev" >> "$GITHUB_OUTPUT"
+          fi
       - run: cargo build --release --locked
       - name: Package
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-          COMMIT: ${{ steps.version.outputs.commit }}
+          VERSION: runtara-runner-kvm-${{ steps.version.outputs.name }}
         run: |
           set -euo pipefail
           mkdir -p "dist/$VERSION"
-          install -m 0555 target/release/runtara-runner-kvm "dist/$VERSION/"
-          install -m 0555 target/release/runtara-runner-kvm-helper "dist/$VERSION/"
-          install -m 0444 deploy/runtara-runner-kvm-helper.service LICENSE revisions.env "dist/$VERSION/"
-          (cd "dist/$VERSION" && sha256sum runtara-runner-kvm runtara-runner-kvm-helper \
-             runtara-runner-kvm-helper.service LICENSE revisions.env > SHA256SUMS)
+          install -m 0555 target/release/runtara-runner-kvm target/release/runtara-runner-kvm-helper "dist/$VERSION/"
+          install -m 0444 deploy/runtara-runner-kvm-helper.service "dist/$VERSION/"
+          install -m 0444 LICENSE revisions.env "dist/$VERSION/"
+          (cd "dist/$VERSION" && sha256sum * > SHA256SUMS)
           cd dist
-          tarball="runtara-runner-kvm-$COMMIT.tar.gz"
+          tarball="$VERSION.tar.gz"
           tar --sort=name --owner=0 --group=0 --numeric-owner \
             --mtime="@$(git log -1 --format=%ct)" -czf "$tarball" "$VERSION"
           sha256sum "$tarball" > "$tarball.sha256"
@@ -54,16 +60,23 @@ jobs:
           (cd "unpacked/$VERSION" && sha256sum --check SHA256SUMS && ./runtara-runner-kvm --version)
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-path: dist/runtara-runner-kvm-${{ steps.version.outputs.commit }}.tar.gz
-      - name: Publish on the rolling dev pre-release
+          subject-path: dist/runtara-runner-kvm-${{ steps.version.outputs.name }}.tar.gz
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          COMMIT: ${{ steps.version.outputs.commit }}
+          RELEASE: ${{ steps.version.outputs.release }}
+          BUILD: ${{ steps.version.outputs.name }}
         run: |
           set -euo pipefail
           cd dist
-          bundle="runtara-runner-kvm-$COMMIT.tar.gz"
+          bundle="runtara-runner-kvm-$BUILD.tar.gz"
+          if [ "$RELEASE" != dev ]; then
+            gh release create "$RELEASE" --verify-tag --title "$RELEASE" \
+              --notes "runtara-runner-kvm $RELEASE for Linux x86-64: $bundle (checked against its .sha256, attested)." \
+              "$bundle" "$bundle.sha256"
+            exit 0
+          fi
           notes="Builds of main, one per push: runtara-runner-kvm-COMMIT.tar.gz, the newest 10 commits and every one of the last 7 days. Newest: $bundle, built from ${GITHUB_SHA}."
           if gh release view dev >/dev/null 2>&1; then
             gh release upload dev --clobber "$bundle" "$bundle.sha256"
@@ -76,10 +89,10 @@ jobs:
           id=$(gh api "repos/$GH_REPO/releases/tags/dev" --jq .id)
           gh api --paginate "repos/$GH_REPO/releases/$id/assets?per_page=100" --jq '.[] | [.id, .name, .created_at] | @tsv' > assets.tsv
           cutoff=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
-          keep=$(sed -nE 's/^[0-9]+\truntara-runner-kvm-(.+)\.tar\.gz(\.sha256)?\t(.*)$/\3 \1/p' assets.tsv \
+          keep=$(sed -nE 's/^[0-9]+\truntara-runner-kvm-([0-9a-f]{12})\.tar\.gz(\.sha256)?\t(.*)$/\3 \1/p' assets.tsv \
               | sort -r | awk -v cutoff="$cutoff" '!seen[$2]++ { n++; if (n <= 10 || ($1 >= cutoff && n <= 100)) print $2 }')
           while IFS=$'\t' read -r asset name _; do
-            build=$(sed -nE 's/^runtara-runner-kvm-(.+)\.tar\.gz(\.sha256)?$/\1/p' <<< "$name")
+            build=$(sed -nE 's/^runtara-runner-kvm-([0-9a-f]{12})\.tar\.gz(\.sha256)?$/\1/p' <<< "$name")
             [ -n "$build" ] || continue
             grep -qxF "$build" <<< "$keep" && continue
             echo "removing $name"

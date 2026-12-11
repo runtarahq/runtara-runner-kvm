@@ -79,10 +79,18 @@ pub struct KvmLauncher {
     cache: Cache,
     channel: Endpoint,
     mode: Mode,
+    /// What must stay free on the cache's volume for a workflow to be
+    /// fetched and compiled.
+    min_free_bytes: u64,
 }
 
 impl KvmLauncher {
-    pub async fn new(sandbox: Sandbox, state: &Path, mode: Mode) -> Result<Self, String> {
+    pub async fn new(
+        sandbox: Sandbox,
+        state: &Path,
+        mode: Mode,
+        min_free_bytes: u64,
+    ) -> Result<Self, String> {
         let cache = Cache::new(state, &sandbox.compile())?;
         let channel = Endpoint::bind().await?;
         if matches!(mode, Mode::Rootless) {
@@ -93,6 +101,7 @@ impl KvmLauncher {
             cache,
             channel,
             mode,
+            min_free_bytes,
         })
     }
 }
@@ -231,16 +240,24 @@ fn shim_spec(
     made
 }
 
-pub struct Ready {
+/// A workflow made ready: what a run starts from.
+pub struct Prepared {
     held: Held,
     artifact: String,
     limits: GuestLimits,
 }
 
+pub enum Ready {
+    Prepared(Prepared),
+    /// Not held, and no room to make it ready: the run is refused as lost,
+    /// for its server to place again elsewhere.
+    NoRoom(String),
+}
+
 #[async_trait]
 impl Launcher for KvmLauncher {
     type Ready = Ready;
-    type Guest = Shim;
+    type Guest = Run;
 
     fn describe(&self) -> RunnerDescription {
         RunnerDescription {
@@ -257,28 +274,48 @@ impl Launcher for KvmLauncher {
     }
 
     fn ready(&self, work: &Work<'_>) -> Option<Ready> {
-        self.cache
-            .get(work.tenant, work.artifact)
-            .map(|held| Ready {
+        self.cache.get(work.tenant, work.artifact).map(|held| {
+            Ready::Prepared(Prepared {
                 held,
                 artifact: work.artifact.to_owned(),
                 limits: work.limits,
             })
+        })
     }
 
     async fn prepare(&self, work: &Work<'_>, channel: &RunChannel) -> Result<Ready, String> {
+        // Disk admission: a workflow not held is fetched and compiled only
+        // with room left on the cache's volume.
+        if self.cache.get(work.tenant, work.artifact).is_none()
+            && let Some(free) = self.cache.short_of(self.min_free_bytes)
+        {
+            tracing::warn!(
+                free_mib = free / MIB,
+                needed_mib = self.min_free_bytes / MIB,
+                "no room to make a workflow ready: refusing its run as lost"
+            );
+            return Ok(Ready::NoRoom(format!(
+                "the runner has {} MiB free for workflows, under its {} MiB",
+                free / MIB,
+                self.min_free_bytes / MIB
+            )));
+        }
         let held = self
             .cache
             .ensure(work.tenant, work.artifact, channel.workflow(work.artifact))
             .await?;
-        Ok(Ready {
+        Ok(Ready::Prepared(Prepared {
             held,
             artifact: work.artifact.to_owned(),
             limits: work.limits,
-        })
+        }))
     }
 
-    async fn start(&self, ready: Ready, spec: &RunSpec, relay: &Relay) -> std::io::Result<Shim> {
+    async fn start(&self, ready: Ready, spec: &RunSpec, relay: &Relay) -> std::io::Result<Run> {
+        let ready = match ready {
+            Ready::NoRoom(reason) => return Ok(Run::Refused(reason)),
+            Ready::Prepared(prepared) => prepared,
+        };
         if spec.dry_run.is_some() {
             // Fenders' runtime does not link runtara's dry-run mocks.
             return Err(std::io::Error::other(
@@ -400,14 +437,14 @@ impl Launcher for KvmLauncher {
             let _ = stderr.take(MAX_LOG_BYTES).read_to_end(&mut log).await;
             log
         });
-        Ok(Shim {
+        Ok(Run::Shim(Box::new(Shim {
             process,
             unit,
             lease,
             words: Some(words),
             log: Some(log),
             execution: spec.run.execution.clone(),
-        })
+        })))
     }
 
     fn tenants_changed(&self, told: &Registered) {
@@ -606,6 +643,40 @@ impl Shim {
         };
         (words, log)
     }
+}
+
+#[async_trait]
+impl Guest for Run {
+    async fn ended(&mut self) -> Ended {
+        match self {
+            Self::Shim(shim) => shim.ended().await,
+            Self::Refused(reason) => Ended {
+                state: RunState::Lost {
+                    reason: reason.clone(),
+                },
+                failure: None,
+            },
+        }
+    }
+
+    async fn kill(&mut self) {
+        if let Self::Shim(shim) = self {
+            shim.kill().await;
+        }
+    }
+
+    async fn output(&mut self) -> bytes::Bytes {
+        match self {
+            Self::Shim(shim) => shim.output().await,
+            Self::Refused(_) => bytes::Bytes::new(),
+        }
+    }
+}
+
+/// A placed run: its shim, or refused for want of room.
+pub enum Run {
+    Shim(Box<Shim>),
+    Refused(String),
 }
 
 #[async_trait]

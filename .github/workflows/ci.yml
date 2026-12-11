@@ -106,9 +106,12 @@ jobs:
           PGPASSWORD: postgres
           RUNTARA_RUNNER_KVM_HELPER_SOCKET: /run/runtara-runner-kvm/helper.sock
         run: |
-          ( while sleep 1; do ps -eo uid=,comm= | awk '$2=="launch"{print $1}'; done | sort -u > /tmp/run-uids ) &
+          # Sampled each second, each sample appended as it is taken.
+          while sleep 1; do ps -eo uid=,comm= | awk '$2=="launch"{print $1}' >> /tmp/run-uids-raw; done &
+          sampler=$!
           e2e/test_with_runtara.sh runtara /opt/fenders-sandbox
-          kill %1 || true
+          kill "$sampler" || true
+          sort -u /tmp/run-uids-raw > /tmp/run-uids
           echo "the VMs' uids: $(tr '\n' ' ' < /tmp/run-uids)"
           # Every VM ran as a uid of the helper's range, none as this user.
           test -s /tmp/run-uids

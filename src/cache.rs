@@ -143,6 +143,20 @@ impl Cache {
             .ok_or_else(|| internal("the compiled workflow went missing"))
     }
 
+    /// The bytes free on the cache's volume, if they are fewer than
+    /// `needed`.
+    pub fn short_of(&self, needed: u64) -> Option<u64> {
+        let path = std::ffi::CString::new(self.root.as_os_str().as_encoded_bytes()).ok()?;
+        // SAFETY: a zeroed statvfs is valid; statvfs writes at most its size.
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: a NUL-terminated path and a statvfs to fill.
+        if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+            return None;
+        }
+        let free = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
+        (free < needed).then_some(free)
+    }
+
     /// Lets go of what is held for tenants the runner no longer serves.
     pub fn keep_served(&self, told: &Registered) {
         let Ok(entries) = std::fs::read_dir(&self.root) else {
@@ -195,6 +209,14 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&compile, std::fs::Permissions::from_mode(0o755)).unwrap();
         Cache::new(dir, &compile).unwrap()
+    }
+
+    #[test]
+    fn a_volume_is_short_only_of_more_than_it_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache(dir.path());
+        assert!(cache.short_of(0).is_none());
+        assert!(cache.short_of(u64::MAX).is_some());
     }
 
     #[tokio::test]

@@ -72,6 +72,7 @@ runtarahq/runtara-runner-process), and:
 |---|---|
 | `RUNTARA_EXECUTOR_STATE_DIR` | Where compiled workflows are kept |
 | `RUNTARA_RUNNER_KVM_SANDBOX` | Fenders' sandbox: `fenders-shim`, `launch`, `runtime.elf`, `compile`, and `SHA256SUMS`, which is checked |
+| `RUNTARA_RUNNER_KVM_MIN_FREE_MIB` | Free space a workflow is fetched and compiled with (default 2048). Short of it, a run is refused as lost, and its server places it again elsewhere |
 | `RUNTARA_RUNNER_KVM_HELPER_SOCKET` | The helper's socket: each run a uid of its own |
 | `RUNTARA_RUNNER_KVM_ROOTLESS` | `true`, without a helper: every run as the runner's own user |
 

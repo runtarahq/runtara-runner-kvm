@@ -17,6 +17,9 @@
 //!                                    runtime.elf, compile (and SHA256SUMS)
 //!     RUNTARA_RUNNER_KVM_HELPER_SOCKET  runtara-runner-kvm-helper's socket:
 //!                                    each run a uid of its own
+//!     RUNTARA_RUNNER_KVM_MIN_FREE_MIB  free space a workflow is compiled with
+//!                                    (default 2048); short of it, a run is
+//!                                    refused as lost, placed again elsewhere
 //!     RUNTARA_RUNNER_KVM_ROOTLESS    true, without a helper: every run as this
 //!                                    runner's own user
 //! ```
@@ -133,10 +136,18 @@ async fn serve() -> Result<(), String> {
             );
         }
     }
+    // Disk admission: what must stay free for a workflow to be compiled.
+    let min_free_mib: u64 = match var("RUNTARA_RUNNER_KVM_MIN_FREE_MIB") {
+        Some(mib) => mib
+            .parse()
+            .map_err(|_| "RUNTARA_RUNNER_KVM_MIN_FREE_MIB is a number")?,
+        None => 2048,
+    };
     let launcher = KvmLauncher::new(
         sandbox.clone(),
         Path::new(&state).join("kvm").as_path(),
         mode.clone(),
+        min_free_mib * 1024 * 1024,
     )
     .await?;
     let node = Node::bind(&config, launcher).await?;

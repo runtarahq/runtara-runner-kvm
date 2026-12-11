@@ -5,8 +5,8 @@ name: release
 #   days are kept, at most 100);
 # - a tag vX.Y.Z: the release vX.Y.Z, with runtara-runner-kvm-X.Y.Z.tar.gz.
 # Each holds the runner, its helper and the helper's systemd unit, LICENSE, revisions.env and SHA256SUMS
-# under one directory named for the build, with its .sha256 and an
-# attestation. Built on Ubuntu 22.04: it runs where glibc is 2.35 or newer.
+# under one directory named for the build, with its .sha256.
+# Built on Ubuntu 22.04: it runs where glibc is 2.35 or newer.
 on:
   push:
     branches: [main]
@@ -22,8 +22,6 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -58,9 +56,6 @@ jobs:
           [[ $(tar -tzf "$tarball" | cut -d/ -f1 | sort -u) == "$VERSION" ]]
           mkdir unpacked && tar -xzf "$tarball" -C unpacked
           (cd "unpacked/$VERSION" && sha256sum --check SHA256SUMS && ./runtara-runner-kvm --version)
-      - uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: dist/runtara-runner-kvm-${{ steps.version.outputs.name }}.tar.gz
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -73,7 +68,7 @@ jobs:
           bundle="runtara-runner-kvm-$BUILD.tar.gz"
           if [ "$RELEASE" != dev ]; then
             gh release create "$RELEASE" --verify-tag --title "$RELEASE" \
-              --notes "runtara-runner-kvm $RELEASE for Linux x86-64: $bundle (checked against its .sha256, attested)." \
+              --notes "runtara-runner-kvm $RELEASE for Linux x86-64: $bundle (checked against its .sha256)." \
               "$bundle" "$bundle.sha256"
             exit 0
           fi

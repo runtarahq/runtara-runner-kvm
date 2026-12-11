@@ -96,7 +96,7 @@ compile needed:
   pre-release;
 - every tag `vX.Y.Z`: the release `vX.Y.Z`, `runtara-runner-kvm-X.Y.Z.tar.gz`.
 
-Each has its `.sha256` and an attestation (`gh attestation verify`), and holds
+Each has its `.sha256` and holds
 the runner, its helper and the helper's systemd unit, with
 `SHA256SUMS`.
 

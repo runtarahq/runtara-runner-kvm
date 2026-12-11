@@ -21,27 +21,47 @@ starts `launch`, which runs `runtime.elf` and the workflow in the VM.
   them (`RUNTARA_EXECUTOR_PULL=true`), and serves only the tenants its
   servers' placement groups give it.
 
-## Rootless, for now
+## A uid of each run's own
 
-It never runs as root. Today every run's shim runs as the runner's own user,
-in the cgroup subtree systemd delegates to that user. The VM and the VMM's
+It never runs as root. A small helper does what needs root, and nothing else:
+`runtara-runner-kvm-helper` starts each run's `fenders-shim` as root, and the
+shim drops to a uid of that run's own. So a guest that escaped both its VM
+and the VMM's confinement would hold a uid that owns nothing: not the
+runner's, and not another run's.
+
+The runner never names what root acts on:
+- **the uid** is the helper's pick, from its range
+  (`RUNTARA_RUNNER_KVM_HELPER_UIDS`);
+- **the sandbox** is the helper's own, root-owned;
+- **the compiled workflow** comes as an open descriptor, copied into the
+  run's own directory, readable by that uid alone;
+- **the spec** is written by the helper, from the run, its channel (HTTPS on
+  loopback only) and the guest's sizing, which may carry no network of its
+  own;
+- **stops** reach only units the helper started, through a pidfd.
+
+The helper serves one runner user (`SO_PEERCRED`), on a socket only that user
+can open, and the runner refuses to start unless the helper's sandbox is its
+own. `deploy/runtara-runner-kvm-helper.service` is a unit for it.
+
+**Rootless,** without the helper, every run's shim is the runner's own user,
+in the cgroup subtree systemd delegates to it. The VM and the VMM's
 confinement are the same, but every run shares one uid. That suits a host
-whose runs all belong to one owner (dev, CI, a single tenant), and is asked
-for by name: `RUNTARA_RUNNER_KVM_ROOTLESS=true`. A uid of each run's own, for
-hosts shared by tenants, is to come.
+whose runs all belong to one owner (dev, CI, a single tenant), and must be
+asked for by name: `RUNTARA_RUNNER_KVM_ROOTLESS=true`.
 
 ## Run it
 
 Linux x86-64 with `/dev/kvm` (the runner's user in the `kvm` group), cgroup
-v2, Landlock, and a systemd user manager for that user (`loginctl
-enable-linger`).
+v2 and Landlock; with the helper running (above), or, rootless, a systemd
+user manager for the runner's user (`loginctl enable-linger`).
 
 ```sh
 RUNTARA_EXECUTOR_SERVER_URL=https://runtara:7444 \
 RUNTARA_EXECUTOR_TLS_DIR=/etc/runtara-runner/tls \
 RUNTARA_EXECUTOR_STATE_DIR=/var/lib/runtara-runner \
 RUNTARA_RUNNER_KVM_SANDBOX=/opt/fenders-sandbox \
-RUNTARA_RUNNER_KVM_ROOTLESS=true \
+RUNTARA_RUNNER_KVM_HELPER_SOCKET=/run/runtara-runner-kvm/helper.sock \
     runtara-runner-kvm
 ```
 
@@ -52,13 +72,16 @@ runtarahq/runtara-runner-process), and:
 |---|---|
 | `RUNTARA_EXECUTOR_STATE_DIR` | Where compiled workflows are kept |
 | `RUNTARA_RUNNER_KVM_SANDBOX` | Fenders' sandbox: `fenders-shim`, `launch`, `runtime.elf`, `compile`, and `SHA256SUMS`, which is checked |
-| `RUNTARA_RUNNER_KVM_ROOTLESS` | `true`: every run as the runner's own user |
+| `RUNTARA_RUNNER_KVM_HELPER_SOCKET` | The helper's socket: each run a uid of its own |
+| `RUNTARA_RUNNER_KVM_ROOTLESS` | `true`, without a helper: every run as the runner's own user |
 
 The sandbox is Fenders' `fenders-sandbox-<commit>.tar.gz`, of the commit
 `FENDERS_SANDBOX_REF` names (`revisions.env`).
 
-At start it checks `/dev/kvm`, the sandbox and the systemd user manager, and
-stops shims a runner before it left running. On stopping it stops its own.
+At start it checks `/dev/kvm`, the sandbox, and the helper's sandbox (or,
+rootless, the systemd user manager). Shims a runner before it left running
+are stopped: by the helper when it starts, or, rootless, by the runner, which
+also stops its own on stopping.
 
 A dry run is refused: Fenders' runtime does not link runtara's dry-run
 mocks. Place dry runs on a process or OCI runner.

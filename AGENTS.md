@@ -6,7 +6,9 @@ Fenders' sandbox (`fenders-shim`, per its run contract,
 (`runtara-runner-sdk`) with a KVM launcher:
 - `src/launcher.rs`: the shim's spec, its scope, how a run ended;
 - `src/channel.rs`: the run channel each shim is given;
-- `src/cache.rs`: compiled workflows, per tenant.
+- `src/cache.rs`: compiled workflows, per tenant;
+- `src/bin/runtara-runner-kvm-helper.rs`: the root helper, a uid per run,
+  and `src/fds.rs`, how runner and helper talk.
 
 ## Rules
 
@@ -21,8 +23,11 @@ Fenders' sandbox (`fenders-shim`, per its run contract,
 - A guest gets no network of its own: the spec never carries `tcp_allow`,
   `http_allow`, `http_public_targets`, `dns_server` or `egress_budget`, and
   the endpoint refuses `/v1/run/egress`.
-- It never runs as root. Rootless (one uid for every run) is asked for by
-  name, for hosts whose runs all belong to one owner.
+- It never runs as root. Root is the helper's alone, and the helper does
+  only what needs it: never a uid, a path or a sandbox the runner names, no
+  network for a guest, and stops only for units it started. Keep it so, and
+  keep it small. Rootless (one uid for every run) is asked for by name, for
+  hosts whose runs all belong to one owner.
 - Never print, log or commit credential values. The shim's spec carries the
   run's credential: it is written to the shim, never logged.
 

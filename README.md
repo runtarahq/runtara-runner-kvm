@@ -87,6 +87,24 @@ also stops its own on stopping.
 A dry run is refused: Fenders' runtime does not link runtara's dry-run
 mocks. Place dry runs on a process or OCI runner.
 
+## Install
+
+Ready to run on Linux x86-64 (glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+), no
+compile needed:
+- every push to main: `runtara-runner-kvm-<commit12>.tar.gz` on the rolling `dev`
+  pre-release;
+- every tag `vX.Y.Z`: the release `vX.Y.Z`, `runtara-runner-kvm-X.Y.Z.tar.gz`.
+
+Each has its `.sha256` and an attestation (`gh attestation verify`), and holds
+the runner, its helper and the helper's systemd unit, with
+`SHA256SUMS`.
+
+```sh
+gh release download dev -R runtarahq/runtara-runner-kvm -p 'runtara-runner-kvm-*.tar.gz*'
+sha256sum --check runtara-runner-kvm-*.tar.gz.sha256
+tar -xzf runtara-runner-kvm-*.tar.gz
+```
+
 ## Build and test
 
 ```sh

@@ -15,24 +15,32 @@
 //!     RUNTARA_EXECUTOR_STATE_DIR     where compiled workflows are kept
 //!     RUNTARA_RUNNER_KVM_SANDBOX     Fenders' sandbox: fenders-shim, launch,
 //!                                    runtime.elf, compile (and SHA256SUMS)
-//!     RUNTARA_RUNNER_KVM_ROOTLESS    true: every run as this runner's own user
+//!     RUNTARA_RUNNER_KVM_HELPER_SOCKET  runtara-runner-kvm-helper's socket:
+//!                                    each run a uid of its own
+//!     RUNTARA_RUNNER_KVM_ROOTLESS    true, without a helper: every run as this
+//!                                    runner's own user
 //! ```
 //!
-//! It never runs as root. Rootless is for a host whose runs all belong to
+//! It never runs as root. With the helper (root, and nothing but starting
+//! shims), each run's shim and VM are a uid of that run's own: the way for
+//! hosts shared by tenants. Rootless is for a host whose runs all belong to
 //! one owner (dev, CI, single-tenant), and is asked for by name.
 
 mod cache;
 mod channel;
+// Its receiving half, and the peer check, are the helper's.
+#[allow(dead_code)]
+mod fds;
 mod launcher;
 
 use std::path::{Path, PathBuf};
 
-use launcher::{KvmLauncher, Sandbox};
+use launcher::{KvmLauncher, Mode, Sandbox};
 use runtara_runner_sdk::{Node, NodeConfig};
 use sha2::{Digest, Sha256};
 
 /// Checks that runs can start here, and says what does not hold.
-fn check_host(sandbox: &Sandbox) -> Result<(), String> {
+fn check_host(sandbox: &Sandbox, rootless: bool) -> Result<(), String> {
     std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -56,6 +64,9 @@ fn check_host(sandbox: &Sandbox) -> Result<(), String> {
                 return Err(format!("the sandbox's {file} is not what SHA256SUMS says"));
             }
         }
+    }
+    if !rootless {
+        return Ok(());
     }
     let manager = std::process::Command::new("systemctl")
         .args(["--user", "is-system-running"])
@@ -85,13 +96,17 @@ async fn serve() -> Result<(), String> {
     if unsafe { libc::geteuid() } == 0 {
         return Err("it does not run as root".into());
     }
-    if var("RUNTARA_RUNNER_KVM_ROOTLESS").as_deref() != Some("true") {
-        return Err(
-            "every run would be this runner's own user: for a host whose runs all \
-                    belong to one owner, say so with RUNTARA_RUNNER_KVM_ROOTLESS=true"
-                .into(),
-        );
-    }
+    let mode = match var("RUNTARA_RUNNER_KVM_HELPER_SOCKET") {
+        Some(socket) => Mode::Helper(socket.into()),
+        None if var("RUNTARA_RUNNER_KVM_ROOTLESS").as_deref() == Some("true") => Mode::Rootless,
+        None => {
+            return Err("each run a uid of its own needs runtara-runner-kvm-helper \
+                        (RUNTARA_RUNNER_KVM_HELPER_SOCKET); without it every run would be this \
+                        runner's own user, which a host whose runs all belong to one owner asks \
+                        for with RUNTARA_RUNNER_KVM_ROOTLESS=true"
+                .into());
+        }
+    };
     if var("XDG_RUNTIME_DIR").is_none() {
         // SAFETY: getuid has no preconditions.
         let uid = unsafe { libc::getuid() };
@@ -107,9 +122,23 @@ async fn serve() -> Result<(), String> {
             .ok_or("RUNTARA_RUNNER_KVM_SANDBOX is required")?
             .into(),
     };
-    check_host(&sandbox)?;
-    let launcher =
-        KvmLauncher::new(sandbox.clone(), Path::new(&state).join("kvm").as_path()).await?;
+    check_host(&sandbox, matches!(mode, Mode::Rootless))?;
+    if let Mode::Helper(socket) = &mode {
+        // Its runtime must load what this runner's compile makes.
+        let theirs = launcher::helper_sandbox(socket).await?;
+        let ours = launcher::sandbox_digest(&sandbox).map_err(|error| error.to_string())?;
+        if theirs != ours {
+            return Err(
+                "the helper's sandbox is not this runner's: both must be the same build".into(),
+            );
+        }
+    }
+    let launcher = KvmLauncher::new(
+        sandbox.clone(),
+        Path::new(&state).join("kvm").as_path(),
+        mode.clone(),
+    )
+    .await?;
     let node = Node::bind(&config, launcher).await?;
     tracing::info!(
         address = %node.address(),
@@ -118,7 +147,7 @@ async fn serve() -> Result<(), String> {
         name = ?config.name,
         pull = config.pull,
         sandbox = %sandbox.dir.display(),
-        rootless = true,
+        uid_per_run = matches!(mode, Mode::Helper(_)),
         "runtara-runner-kvm listening"
     );
     let registrar = node.registrar();
@@ -130,7 +159,9 @@ async fn serve() -> Result<(), String> {
         _ = tokio::signal::ctrl_c() => {}
     }
     // Its runs end with it; told, the server recovers them at once.
-    launcher::stop_left_behind().await;
+    if matches!(mode, Mode::Rootless) {
+        launcher::stop_left_behind().await;
+    }
     registrar.leave().await;
     Ok(())
 }

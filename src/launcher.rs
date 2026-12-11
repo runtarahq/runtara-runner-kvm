@@ -13,8 +13,10 @@
 //! belong to one owner (dev, CI, single-tenant): a uid of each run's own
 //! needs root, which this runner does not hold itself.
 
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -27,6 +29,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 use crate::cache::{Cache, Held};
 use crate::channel::{Endpoint, Lease, ShimOutcome};
+use crate::fds;
 
 /// The prefix of every unit this runner starts.
 pub const UNIT_PREFIX: &str = "runtara-kvm-";
@@ -61,23 +64,70 @@ impl Sandbox {
     }
 }
 
+/// How a run's shim is started.
+#[derive(Clone, Debug)]
+pub enum Mode {
+    /// By the root helper at this socket (`runtara-runner-kvm-helper`):
+    /// each run a uid of its own.
+    Helper(PathBuf),
+    /// By the runner itself, as its own user: every run that one uid.
+    Rootless,
+}
+
 pub struct KvmLauncher {
     sandbox: Sandbox,
     cache: Cache,
     channel: Endpoint,
+    mode: Mode,
 }
 
 impl KvmLauncher {
-    pub async fn new(sandbox: Sandbox, state: &Path) -> Result<Self, String> {
+    pub async fn new(sandbox: Sandbox, state: &Path, mode: Mode) -> Result<Self, String> {
         let cache = Cache::new(state, &sandbox.compile())?;
         let channel = Endpoint::bind().await?;
-        stop_left_behind().await;
+        if matches!(mode, Mode::Rootless) {
+            stop_left_behind().await;
+        }
         Ok(Self {
             sandbox,
             cache,
             channel,
+            mode,
         })
     }
+}
+
+/// Asks the helper at `socket` which sandbox it runs: the SHA-256 of its
+/// files, which must be this runner's, whose `compile` makes what its
+/// runtime loads.
+pub async fn helper_sandbox(socket: &Path) -> Result<String, String> {
+    let socket = socket.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let stream = std::os::unix::net::UnixStream::connect(&socket)
+            .map_err(|error| format!("the helper at {}: {error}", socket.display()))?;
+        fds::send(&stream, br#"{"op":"hello"}"#, &[]).map_err(|error| error.to_string())?;
+        let answer: Value = serde_json::from_slice(
+            &fds::read_line(&stream).map_err(|error| format!("the helper: {error}"))?,
+        )
+        .map_err(|_| "the helper's answer is not JSON".to_owned())?;
+        answer["sandbox"]
+            .as_str()
+            .filter(|digest| !digest.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "the helper could not read its sandbox".to_owned())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// The SHA-256 of a sandbox's files, as the helper reports its own.
+pub fn sandbox_digest(sandbox: &Sandbox) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for file in ["fenders-shim", "launch", "runtime.elf", "compile"] {
+        digest.update(std::fs::read(sandbox.dir.join(file))?);
+    }
+    Ok(crate::cache::hex(&digest.finalize()))
 }
 
 /// `systemctl --user`, for units of the runner's own user.
@@ -240,7 +290,8 @@ impl Launcher for KvmLauncher {
             .lease(relay)
             .await
             .map_err(std::io::Error::other)?;
-        let unit = format!("{UNIT_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        let run = uuid::Uuid::new_v4().simple().to_string();
+        let unit = format!("{UNIT_PREFIX}{run}");
         let shim_spec = shim_spec(
             spec,
             &ready.artifact,
@@ -249,55 +300,108 @@ impl Launcher for KvmLauncher {
             &self.sandbox,
             lease.channel(),
         );
-        let mut command = tokio::process::Command::new("systemd-run");
-        command
-            .args([
-                "--user",
-                "--scope",
-                "--quiet",
-                "--collect",
-                "-p",
-                "Delegate=yes",
-            ])
-            .arg(format!("--unit={unit}"))
-            .arg("--")
-            .arg(self.sandbox.shim())
-            .env("FENDERS_LOG_FORMAT", "json")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = command.spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            // The spec carries the run's credential: written, never logged.
-            let mut bytes = shim_spec.to_string().into_bytes();
-            let written = stdin.write_all(&bytes).await;
-            bytes.fill(0);
-            written?;
-            // A run's spec ends with its input.
-            drop(stdin);
-        }
-        let stdout = child.stdout.take();
+        let (process, stdout, stderr) = match &self.mode {
+            Mode::Rootless => {
+                let mut command = tokio::process::Command::new("systemd-run");
+                command
+                    .args([
+                        "--user",
+                        "--scope",
+                        "--quiet",
+                        "--collect",
+                        "-p",
+                        "Delegate=yes",
+                    ])
+                    .arg(format!("--unit={unit}"))
+                    .arg("--")
+                    .arg(self.sandbox.shim())
+                    .env("FENDERS_LOG_FORMAT", "json")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                let mut child = command.spawn()?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    // The spec carries the run's credential: written, never logged.
+                    let mut bytes = shim_spec.to_string().into_bytes();
+                    let written = stdin.write_all(&bytes).await;
+                    bytes.fill(0);
+                    written?;
+                    // A run's spec ends with its input.
+                    drop(stdin);
+                }
+                let stdout: Reader = Box::new(child.stdout.take().ok_or_else(no_pipe)?);
+                let stderr: Reader = Box::new(child.stderr.take().ok_or_else(no_pipe)?);
+                (Process::Own(child), stdout, stderr)
+            }
+            Mode::Helper(socket) => {
+                let (stdout, stdout_end) = pipe()?;
+                let (stderr, stderr_end) = pipe()?;
+                let component = std::fs::File::open(&ready.held.compiled)?;
+                let mut request = json!({
+                    "op": "start",
+                    "run": run,
+                    "execution": shim_spec["run"]["execution"],
+                    "generation": shim_spec["run"]["generation"],
+                    "channel": shim_spec["channel"],
+                    "guest": shim_spec["guest"],
+                });
+                if let Some(trace) = shim_spec["run"].get("trace_id") {
+                    request["trace_id"] = trace.clone();
+                }
+                let socket = socket.clone();
+                let stream = tokio::task::spawn_blocking(move || {
+                    let stream = std::os::unix::net::UnixStream::connect(&socket)?;
+                    // The request carries the run's credential: sent, never logged.
+                    let mut bytes = request.to_string().into_bytes();
+                    let sent = fds::send(
+                        &stream,
+                        &bytes,
+                        &[
+                            component.as_raw_fd(),
+                            stdout_end.as_raw_fd(),
+                            stderr_end.as_raw_fd(),
+                        ],
+                    );
+                    bytes.fill(0);
+                    sent?;
+                    // Its ends are the shim's now: closed here, so the pipes
+                    // end when the shim does.
+                    drop((component, stdout_end, stderr_end));
+                    let answer: Value = serde_json::from_slice(&fds::read_line(&stream)?)
+                        .map_err(|_| std::io::Error::other("the helper's answer is not JSON"))?;
+                    if answer["started"] != true {
+                        return Err(std::io::Error::other(format!(
+                            "the helper did not start the run: {}",
+                            answer["error"].as_str().unwrap_or("no reason")
+                        )));
+                    }
+                    Ok(stream)
+                })
+                .await
+                .map_err(std::io::Error::other)??;
+                let stdout: Reader =
+                    Box::new(tokio::net::unix::pipe::Receiver::from_owned_fd(stdout)?);
+                let stderr: Reader =
+                    Box::new(tokio::net::unix::pipe::Receiver::from_owned_fd(stderr)?);
+                (Process::helped(stream), stdout, stderr)
+            }
+        };
         let words = tokio::spawn(async move {
             let mut words = Vec::new();
-            if let Some(stdout) = stdout {
-                let mut lines = tokio::io::BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    words.push(line);
-                }
+            let mut lines = tokio::io::BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                words.push(line);
             }
             words
         });
-        let stderr = child.stderr.take();
         let log = tokio::spawn(async move {
             let mut log = Vec::new();
-            if let Some(stderr) = stderr {
-                let _ = stderr.take(MAX_LOG_BYTES).read_to_end(&mut log).await;
-            }
+            let _ = stderr.take(MAX_LOG_BYTES).read_to_end(&mut log).await;
             log
         });
         Ok(Shim {
-            child,
+            process,
             unit,
             lease,
             words: Some(words),
@@ -313,12 +417,116 @@ impl Launcher for KvmLauncher {
 
 /// One run's shim, in its scope.
 pub struct Shim {
-    child: tokio::process::Child,
+    process: Process,
     unit: String,
     lease: Lease,
     words: Option<tokio::task::JoinHandle<Vec<String>>>,
     log: Option<tokio::task::JoinHandle<Vec<u8>>>,
     execution: String,
+}
+
+type Reader = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
+
+fn no_pipe() -> std::io::Error {
+    std::io::Error::other("the shim's pipes")
+}
+
+/// A pipe: its read end, and its write end for the shim.
+fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let mut ends = [0 as RawFd; 2];
+    // SAFETY: pipe2 writes two descriptors into `ends`.
+    if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: two new descriptors the kernel just gave.
+    Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
+}
+
+/// A run's shim: started by this runner, or by the helper.
+enum Process {
+    Own(tokio::process::Child),
+    Helped {
+        stream: Arc<std::os::unix::net::UnixStream>,
+        /// The shim's exit status, as the helper says it.
+        exited: Option<tokio::task::JoinHandle<Option<i32>>>,
+        code: Option<Option<i32>>,
+    },
+}
+
+impl Process {
+    fn helped(stream: std::os::unix::net::UnixStream) -> Self {
+        let stream = Arc::new(stream);
+        let listening = stream.clone();
+        let exited = tokio::task::spawn_blocking(move || {
+            loop {
+                let Ok(line) = fds::read_line(&listening) else {
+                    return None;
+                };
+                if let Ok(answer) = serde_json::from_slice::<Value>(&line)
+                    && let Some(code) = answer.get("exited")
+                {
+                    return code.as_i64().map(|code| code as i32);
+                }
+            }
+        });
+        Self::Helped {
+            stream,
+            exited: Some(exited),
+            code: None,
+        }
+    }
+
+    /// Waits for the shim to exit: its exit status.
+    async fn wait(&mut self) -> Option<i32> {
+        match self {
+            Self::Own(child) => child.wait().await.ok().and_then(|status| status.code()),
+            Self::Helped { exited, code, .. } => {
+                if let Some(waiting) = exited.take() {
+                    *code = Some(waiting.await.ok().flatten());
+                }
+                code.flatten()
+            }
+        }
+    }
+
+    /// Asks the shim to tear its VM down, and kills it with its scope if it
+    /// has not in time.
+    async fn stop(&mut self, unit: &str) {
+        match self {
+            Self::Own(child) => {
+                if let Some(pid) = child.id() {
+                    // SAFETY: a signal to the shim this runner started.
+                    unsafe {
+                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                    }
+                }
+                if tokio::time::timeout(STOP_GRACE, child.wait())
+                    .await
+                    .is_err()
+                {
+                    let _ = systemctl()
+                        .args(["kill", "--signal=KILL"])
+                        .arg(format!("{unit}.scope"))
+                        .status()
+                        .await;
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                }
+            }
+            Self::Helped { stream, .. } => {
+                // The helper signals and, past its grace, kills the scope.
+                let _ = fds::send(stream, br#"{"op":"stop"}"#, &[]);
+                if tokio::time::timeout(STOP_GRACE * 2, self.wait())
+                    .await
+                    .is_err()
+                    && let Self::Helped { stream, .. } = self
+                {
+                    // Gone from here, the helper stops it all the same.
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                }
+            }
+        }
+    }
 }
 
 /// The shim's end report: its `run ended` log line.
@@ -403,12 +611,7 @@ impl Shim {
 #[async_trait]
 impl Guest for Shim {
     async fn ended(&mut self) -> Ended {
-        let status = self
-            .child
-            .wait()
-            .await
-            .ok()
-            .and_then(|status| status.code());
+        let status = self.process.wait().await;
         let (_, log) = self.reports().await;
         let report = end_report(&log);
         if report.is_none() {
@@ -425,24 +628,7 @@ impl Guest for Shim {
     async fn kill(&mut self) {
         // The shim tears its VM down on SIGTERM; one that does not in time is
         // killed with everything in its scope.
-        if let Some(pid) = self.child.id() {
-            // SAFETY: a signal to the shim this runner started.
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGTERM);
-            }
-        }
-        if tokio::time::timeout(STOP_GRACE, self.child.wait())
-            .await
-            .is_err()
-        {
-            let _ = systemctl()
-                .args(["kill", "--signal=KILL"])
-                .arg(format!("{}.scope", self.unit))
-                .status()
-                .await;
-            let _ = self.child.start_kill();
-            let _ = self.child.wait().await;
-        }
+        self.process.stop(&self.unit).await;
         let _ = self.reports().await;
     }
 

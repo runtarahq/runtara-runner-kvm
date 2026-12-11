@@ -34,3 +34,96 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked
+
+  # runtara's executor suites with every workflow in a KVM VM of its own,
+  # each run a uid of its own through the helper, as a host shared by
+  # tenants runs it. GitHub's hosted Linux runners have /dev/kvm.
+  e2e:
+    runs-on: ubuntu-24.04
+    needs: check
+    services:
+      postgres:
+        # runtara-server's migrations need pgvector.
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upstream revisions
+        run: grep -E '^[A-Z_]+=' revisions.env >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          repository: runtarahq/runtara
+          ref: ${{ env.RUNTARA_REF }}
+          path: runtara
+          submodules: true
+      - name: KVM for the runner's user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Fenders' sandbox, root's
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bundle="fenders-sandbox-${FENDERS_SANDBOX_REF::12}.tar.gz"
+          gh release download dev -R runtarahq/fenders -p "$bundle" -p "$bundle.sha256" -D /tmp/sandbox
+          (cd /tmp/sandbox && sha256sum --check "$bundle.sha256")
+          sudo install -d -m 0755 -o root -g root /opt/fenders-sandbox
+          sudo tar -xzf "/tmp/sandbox/$bundle" -C /opt/fenders-sandbox --strip-components=1 \
+            --no-same-owner --no-same-permissions
+          sudo chmod 0755 /opt/fenders-sandbox/{fenders-shim,launch,runtime.elf,compile}
+          (cd /opt/fenders-sandbox && sha256sum --check SHA256SUMS)
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-wasip2
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            runtara -> target
+      - run: cargo build --locked
+      - name: The helper, as root
+        run: |
+          sudo install -m 0755 -o root -g root target/debug/runtara-runner-kvm-helper /usr/local/bin/
+          sudo systemd-run --unit=runtara-runner-kvm-helper --collect -p Type=exec \
+            -E RUNTARA_RUNNER_KVM_HELPER_RUNNER="$(id -un)" \
+            -E RUNTARA_RUNNER_KVM_HELPER_SANDBOX=/opt/fenders-sandbox \
+            -E RUNTARA_RUNNER_KVM_HELPER_SOCKET=/run/runtara-runner-kvm/helper.sock \
+            /usr/local/bin/runtara-runner-kvm-helper
+          for _ in $(seq 20); do [ -S /run/runtara-runner-kvm/helper.sock ] && break; sleep 0.5; done
+          sudo journalctl -u runtara-runner-kvm-helper --no-pager -o cat
+      - name: runtara's executor suites, each run in a VM and a uid of its own
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          PGPASSWORD: postgres
+          RUNTARA_RUNNER_KVM_HELPER_SOCKET: /run/runtara-runner-kvm/helper.sock
+        run: |
+          ( while sleep 1; do ps -eo uid=,comm= | awk '$2=="launch"{print $1}'; done | sort -u > /tmp/run-uids ) &
+          e2e/test_with_runtara.sh runtara /opt/fenders-sandbox
+          kill %1 || true
+          echo "the VMs' uids: $(tr '\n' ' ' < /tmp/run-uids)"
+          # Every VM ran as a uid of the helper's range, none as this user.
+          test -s /tmp/run-uids
+          ! grep -qx "$(id -u)" /tmp/run-uids
+          awk '$1 < 61000 || $1 > 61999 { exit 1 }' /tmp/run-uids
+          # Nothing left behind.
+          test "$(systemctl list-units --plain --no-legend 'runtara-kvm-*' | wc -l)" -eq 0
+      - name: Keep the suites' logs
+        if: failure()
+        run: |
+          mkdir -p /tmp/logs && cp -r /tmp/runtara_executor_runner_e2e_* /tmp/logs/ 2>/dev/null || true
+          sudo journalctl -u runtara-runner-kvm-helper --no-pager -o cat > /tmp/logs/helper.log || true
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: /tmp/logs
+          if-no-files-found: ignore

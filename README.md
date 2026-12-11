@@ -84,8 +84,9 @@ rootless, the systemd user manager). Shims a runner before it left running
 are stopped: by the helper when it starts, or, rootless, by the runner, which
 also stops its own on stopping.
 
-A dry run is refused: Fenders' runtime does not link runtara's dry-run
-mocks. Place dry runs on a process or OCI runner.
+A dry run runs as any run: it is the artifact a real run runs, and the
+server answers its agent calls from their mocks over the workflow API, which
+the runner relays as it relays every call.
 
 ## Install
 

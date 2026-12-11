@@ -316,12 +316,6 @@ impl Launcher for KvmLauncher {
             Ready::NoRoom(reason) => return Ok(Run::Refused(reason)),
             Ready::Prepared(prepared) => prepared,
         };
-        if spec.dry_run.is_some() {
-            // Fenders' runtime does not link runtara's dry-run mocks.
-            return Err(std::io::Error::other(
-                "a dry run is not run in a VM: place it on a process or OCI runner",
-            ));
-        }
         let lease = self
             .channel
             .lease(relay)

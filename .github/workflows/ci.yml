@@ -81,16 +81,16 @@ jobs:
         run: |
           sudo apt-get install -y musl-tools
           scripts/build-sandbox.sh /tmp/sandbox
-          sudo install -d -m 0755 -o root -g root /opt/fenders-sandbox
-          sudo install -m 0755 -o root -g root /tmp/sandbox/{fenders-shim,launch,runtime.elf,compile} /opt/fenders-sandbox/
-          sudo install -m 0444 -o root -g root /tmp/sandbox/SHA256SUMS /opt/fenders-sandbox/
-          (cd /opt/fenders-sandbox && sha256sum --check SHA256SUMS)
+          sudo install -d -m 0755 -o root -g root /opt/runtara-runner-kvm/sandbox
+          sudo install -m 0755 -o root -g root /tmp/sandbox/{shim,launch,runtime.elf,compile} /opt/runtara-runner-kvm/sandbox/
+          sudo install -m 0444 -o root -g root /tmp/sandbox/SHA256SUMS /opt/runtara-runner-kvm/sandbox/
+          (cd /opt/runtara-runner-kvm/sandbox && sha256sum --check SHA256SUMS)
       - name: The helper, as root
         run: |
           sudo install -m 0755 -o root -g root target/debug/runtara-runner-kvm-helper /usr/local/bin/
           sudo systemd-run --unit=runtara-runner-kvm-helper --collect -p Type=exec \
             -E RUNTARA_RUNNER_KVM_HELPER_RUNNER="$(id -un)" \
-            -E RUNTARA_RUNNER_KVM_HELPER_SANDBOX=/opt/fenders-sandbox \
+            -E RUNTARA_RUNNER_KVM_HELPER_SANDBOX=/opt/runtara-runner-kvm/sandbox \
             -E RUNTARA_RUNNER_KVM_HELPER_SOCKET=/run/runtara-runner-kvm/helper.sock \
             /usr/local/bin/runtara-runner-kvm-helper
           for _ in $(seq 20); do [ -S /run/runtara-runner-kvm/helper.sock ] && break; sleep 0.5; done
@@ -105,7 +105,7 @@ jobs:
           # Sampled each second, each sample appended as it is taken.
           while sleep 1; do ps -eo uid=,comm= | awk '$2=="launch"{print $1}' >> /tmp/run-uids-raw; done &
           sampler=$!
-          e2e/test_with_runtara.sh runtara /opt/fenders-sandbox
+          e2e/test_with_runtara.sh runtara /opt/runtara-runner-kvm/sandbox
           kill "$sampler" || true
           sort -u /tmp/run-uids-raw > /tmp/run-uids
           echo "the VMs' uids: $(tr '\n' ' ' < /tmp/run-uids)"

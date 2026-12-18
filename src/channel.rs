@@ -35,7 +35,7 @@ const REQUEST_LIMIT: usize = 4 * 1024 * 1024;
 /// The guest output kept per run, as runtara's own runner keeps.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// How the shim marks the failed outcome it posts itself.
-const SHIM_OUTCOME_KEY: &str = "fenders-shim-outcome-";
+const SHIM_OUTCOME_KEY: &str = "runtara-kvm-shim-outcome-";
 
 type Body = UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 

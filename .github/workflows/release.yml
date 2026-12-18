@@ -53,7 +53,7 @@ jobs:
           install -m 0444 deploy/runtara-runner-kvm-helper.service "dist/$VERSION/"
           install -m 0444 LICENSE LICENSE-APACHE NOTICE revisions.env "dist/$VERSION/"
           install -d "dist/$VERSION/sandbox"
-          install -m 0555 dist/sandbox/{fenders-shim,launch,runtime.elf,compile} "dist/$VERSION/sandbox/"
+          install -m 0555 dist/sandbox/{shim,launch,runtime.elf,compile} "dist/$VERSION/sandbox/"
           install -m 0444 dist/sandbox/SHA256SUMS "dist/$VERSION/sandbox/"
           (cd "dist/$VERSION" && sha256sum $(find . -type f ! -name SHA256SUMS -printf '%P\n' | sort) > SHA256SUMS)
           cd dist

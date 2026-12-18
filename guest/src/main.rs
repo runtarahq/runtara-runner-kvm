@@ -94,7 +94,7 @@ async fn run() -> anyhow::Result<()> {
     let mut config = runtara_kvm_engine::config();
     // A deeply recursing workflow (a compiler, say) is given more stack; its
     // async stack holds that and the host's own frames above it.
-    if let Ok(stack) = std::env::var("FENDERS_WASM_STACK_BYTES") {
+    if let Ok(stack) = std::env::var("RUNTARA_KVM_WASM_STACK_BYTES") {
         let stack: usize = stack.parse()?;
         config
             .max_wasm_stack(stack)
@@ -109,8 +109,6 @@ async fn run() -> anyhow::Result<()> {
     // Only what `compile` made is loaded: the runner compiles every workflow
     // itself, and keeps what it compiled where only it writes.
     let component = unsafe { Component::deserialize_file(&engine, path)? };
-    // All up to here depends on the component alone, so a warm launch does
-    // it before its run is known (see `go`).
     let pre = linker.instantiate_pre(&component)?;
     let succeeded = if component
         .get_export_index(None, "wasi:cli/run@0.3.0")
@@ -118,7 +116,6 @@ async fn run() -> anyhow::Result<()> {
     {
         // A WASI 0.3 command: `run` is lifted async and runs as a task.
         let pre = wasmtime_wasi::p3::bindings::CommandPre::new(pre)?;
-        go()?;
         let mut store = store(&engine)?;
         let command = pre.instantiate_async(&mut store).await?;
         store
@@ -127,7 +124,6 @@ async fn run() -> anyhow::Result<()> {
             .is_ok()
     } else {
         let pre = wasmtime_wasi::p2::bindings::CommandPre::new(pre)?;
-        go()?;
         let mut store = store(&engine)?;
         let command = pre.instantiate_async(&mut store).await?;
         command.wasi_cli_run().call_run(&mut store).await?.is_ok()
@@ -136,43 +132,10 @@ async fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Waits for the run, when the launch is warm: the VMM holds the open of
-/// `/fenders/go` until the shim is given its run, and returns what the shim
-/// sent with it: `NAME=value` entries, each NUL-terminated, that join the
-/// environment. A launch that is not warm has no such file and runs at once.
-fn go() -> anyhow::Result<()> {
-    let bytes = match std::fs::read("/fenders/go") {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => anyhow::bail!("waiting for the run: {error}"),
-    };
-    for entry in bytes.split(|b| *b == 0).filter(|e| !e.is_empty()) {
-        let entry = std::str::from_utf8(entry)
-            .map_err(|_| anyhow::anyhow!("run environment is not UTF-8"))?;
-        let (name, value) = entry
-            .split_once('=')
-            .ok_or_else(|| anyhow::anyhow!("run environment entry without ="))?;
-        anyhow::ensure!(!name.is_empty(), "run environment entry without a name");
-        // Before the store exists the runtime reads no environment elsewhere,
-        // and its one other thread (the blocking worker) reads none.
-        unsafe { std::env::set_var(name, value) };
-    }
-    Ok(())
-}
-
-/// The workflow sees its configuration and the run's context, never the
-/// runtime's own settings (`FENDERS_FUEL` and the rest). Configuration
-/// cannot define `FENDERS_*` names, so this is an exact allowlist.
-const RUN_CONTEXT: &[&str] = &[
-    "FENDERS_TRIGGER",
-    "FENDERS_TRIGGER_TIME",
-    "FENDERS_RUN_ID",
-    "FENDERS_SCHEDULE",
-    "FENDERS_SCHEDULE_TIMEZONE",
-];
-
+/// The workflow sees its configuration, never the runtime's own settings
+/// (`RUNTARA_KVM_FUEL` and the rest), which configuration cannot name.
 fn app_visible(name: &str) -> bool {
-    !name.starts_with("FENDERS_") || RUN_CONTEXT.contains(&name)
+    !name.starts_with("RUNTARA_KVM_")
 }
 
 fn setting(name: &str, default: u64) -> u64 {
@@ -194,11 +157,11 @@ fn store(engine: &Engine) -> anyhow::Result<Store<State>> {
     }
     let size = |name, default| usize::try_from(setting(name, default));
     let limits = AggregateLimits::with_structure(
-        size("FENDERS_WASM_MEMORY_BYTES", 4 * 1024 * 1024)?,
-        size("FENDERS_INSTANCES", 32)?,
-        size("FENDERS_TABLE_ELEMENTS", 10_000)?,
-        size("FENDERS_TABLES", 16)?,
-        size("FENDERS_MEMORIES", 32)?,
+        size("RUNTARA_KVM_WASM_MEMORY_BYTES", 4 * 1024 * 1024)?,
+        size("RUNTARA_KVM_INSTANCES", 32)?,
+        size("RUNTARA_KVM_TABLE_ELEMENTS", 10_000)?,
+        size("RUNTARA_KVM_TABLES", 16)?,
+        size("RUNTARA_KVM_MEMORIES", 32)?,
     );
     let mut store = Store::new(
         engine,
@@ -216,11 +179,11 @@ fn store(engine: &Engine) -> anyhow::Result<Store<State>> {
     // yields every 10,000,000 units rather than every 10,000: a yield costs
     // far more in the VM than natively, and a compute-bound run spent most of
     // its time yielding; the host's tasks still run every few milliseconds.
-    let refuel = std::env::var("FENDERS_FUEL_REFUEL").as_deref() == Ok("yield");
+    let refuel = std::env::var("RUNTARA_KVM_FUEL_REFUEL").as_deref() == Ok("yield");
     let fuel = if refuel {
         u64::MAX
     } else {
-        setting("FENDERS_FUEL", 200_000_000)
+        setting("RUNTARA_KVM_FUEL", 200_000_000)
     };
     store.limiter(|s| &mut s.limits);
     store.set_fuel(fuel)?;
@@ -233,25 +196,17 @@ mod tests {
     use super::app_visible;
 
     #[test]
-    fn workflows_see_configuration_and_run_context_but_not_runtime_settings() {
-        for name in [
-            "DATABASE_URL",
-            "FENDERS_TRIGGER",
-            "FENDERS_TRIGGER_TIME",
-            "FENDERS_RUN_ID",
-            "FENDERS_SCHEDULE",
-            "FENDERS_SCHEDULE_TIMEZONE",
-        ] {
+    fn workflows_see_configuration_but_not_runtime_settings() {
+        for name in ["DATABASE_URL", "RUNTARA_TOKEN", "RUNTARA_KVM"] {
             assert!(app_visible(name), "{name}");
         }
         for name in [
-            "FENDERS_FUEL",
-            "FENDERS_FUEL_REFUEL",
-            "FENDERS_HOST_ORIGIN",
-            "FENDERS_INSTANCES",
-            "FENDERS_WASM_MEMORY_BYTES",
-            "FENDERS_WASM_STACK_BYTES",
-            "FENDERS_SCHEDULE_X",
+            "RUNTARA_KVM_FUEL",
+            "RUNTARA_KVM_FUEL_REFUEL",
+            "RUNTARA_KVM_HOST_ORIGIN",
+            "RUNTARA_KVM_INSTANCES",
+            "RUNTARA_KVM_WASM_MEMORY_BYTES",
+            "RUNTARA_KVM_WASM_STACK_BYTES",
         ] {
             assert!(!app_visible(name), "{name}");
         }

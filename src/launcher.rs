@@ -45,17 +45,17 @@ const MAX_REFUELLING_LIFETIME: u64 = 15 * 60;
 /// this leaves a margin.
 const CODE_PER_COMPONENT_BYTE: u64 = 6;
 
-/// Fenders' sandbox: `fenders-shim`, `launch`, `runtime.elf` and `compile`.
+/// The sandbox: `shim`, `launch`, `runtime.elf` and `compile`.
 #[derive(Clone, Debug)]
 pub struct Sandbox {
     pub dir: PathBuf,
 }
 
 impl Sandbox {
-    pub const FILES: [&str; 4] = ["fenders-shim", "launch", "runtime.elf", "compile"];
+    pub const FILES: [&str; 4] = ["shim", "launch", "runtime.elf", "compile"];
 
     pub fn shim(&self) -> PathBuf {
-        self.dir.join("fenders-shim")
+        self.dir.join("shim")
     }
 
     pub fn compile(&self) -> PathBuf {
@@ -132,7 +132,7 @@ pub async fn helper_sandbox(socket: &Path) -> Result<String, String> {
 pub fn sandbox_digest(sandbox: &Sandbox) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
-    for file in ["fenders-shim", "launch", "runtime.elf", "compile"] {
+    for file in ["shim", "launch", "runtime.elf", "compile"] {
         digest.update(std::fs::read(sandbox.dir.join(file))?);
     }
     Ok(crate::cache::hex(&digest.finalize()))
@@ -337,7 +337,6 @@ impl Launcher for KvmLauncher {
                     .arg(format!("--unit={unit}"))
                     .arg("--")
                     .arg(self.sandbox.shim())
-                    .env("FENDERS_LOG_FORMAT", "json")
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())

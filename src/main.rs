@@ -14,7 +14,7 @@
 //!     RUNTARA_EXECUTOR_TLS_DIR, RUNTARA_EXECUTOR_LISTEN, RUNTARA_EXECUTOR_ADVERTISE_URL,
 //!     RUNTARA_EXECUTOR_MAX_RUNS, RUNTARA_EXECUTOR_NAME, RUNTARA_EXECUTOR_PULL), and
 //!     RUNTARA_EXECUTOR_STATE_DIR     where compiled workflows are kept
-//!     RUNTARA_RUNNER_KVM_SANDBOX     the sandbox: fenders-shim, launch,
+//!     RUNTARA_RUNNER_KVM_SANDBOX     the sandbox: shim, launch,
 //!                                    runtime.elf, compile (and SHA256SUMS)
 //!     RUNTARA_RUNNER_KVM_HELPER_SOCKET  runtara-runner-kvm-helper's socket:
 //!                                    each run a uid of its own

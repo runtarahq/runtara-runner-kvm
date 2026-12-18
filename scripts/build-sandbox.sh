@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the sandbox the runner runs workflows in, into OUT:
-#   fenders-shim  one per run: starts its VM and relays its calls (shim/)
+#   shim  one per run: starts its VM and relays its calls (shim/)
 #   launch        the VMM, which runs the guest in its VM (vmm/)
 #   compile       checks a workflow's component and compiles it (compile/)
 #   runtime.elf   the guest runtime that runs it in the VM (guest/)
@@ -20,7 +20,7 @@ cd "$here"
 
 cargo build --locked --release -p runtara-kvm-compile -p runtara-kvm-shim
 install -m 0755 target/release/compile "$out/compile"
-install -m 0755 target/release/shim "$out/fenders-shim"
+install -m 0755 target/release/shim "$out/shim"
 
 # Static, not position-independent: the VM loads it where it was linked.
 cargo rustc --locked --profile guest -p runtara-kvm-guest --bin runtime --target "$target" \
@@ -38,7 +38,7 @@ install -m 0755 "$built/launch" "$out/launch"
 
 cd "$out"
 files=()
-for file in fenders-shim launch runtime.elf compile; do
+for file in shim launch runtime.elf compile; do
     [ -e "$file" ] && files+=("$file")
 done
 sha256sum "${files[@]}" > SHA256SUMS

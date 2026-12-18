@@ -80,7 +80,7 @@ fn main() {
             Err(error) => {
                 // Standard error here is the guest's: the failure goes where
                 // the launcher's own messages go.
-                match env_number::<RawFd>("FENDERS_DIAGNOSTICS_FD") {
+                match env_number::<RawFd>("RUNTARA_KVM_DIAGNOSTICS_FD") {
                     Ok(fd) => {
                         let mut pipe =
                             std::mem::ManuallyDrop::new(unsafe { fs::File::from_raw_fd(fd) });
@@ -222,19 +222,20 @@ fn env_number<T: std::str::FromStr>(name: &str) -> Result<T> {
 /// The descriptors `launch` is started with, each named by the variable
 /// that tells it of one.
 const VMM_DESCRIPTORS: [&str; 5] = [
-    "FENDERS_SHIM_RUNTIME_FD",
-    "FENDERS_SHIM_COMPONENT_FD",
-    "FENDERS_SHIM_ENV_FD",
-    "FENDERS_HOST_ORIGIN_FD",
-    "FENDERS_DIAGNOSTICS_FD",
+    "RUNTARA_KVM_SHIM_RUNTIME_FD",
+    "RUNTARA_KVM_SHIM_COMPONENT_FD",
+    "RUNTARA_KVM_SHIM_ENV_FD",
+    "RUNTARA_KVM_HOST_ORIGIN_FD",
+    "RUNTARA_KVM_DIAGNOSTICS_FD",
 ];
 
 /// The internal `vmm` step, in a fresh single-threaded process: join the vm
 /// cgroup, drop to the run's uid, confine, and become `launch`.
 fn become_vmm() -> Result<()> {
-    let parent: libc::pid_t = env_number("FENDERS_SHIM_PARENT")?;
-    let vm =
-        PathBuf::from(std::env::var("FENDERS_SHIM_VM_CGROUP").map_err(|_| "vm cgroup missing")?);
+    let parent: libc::pid_t = env_number("RUNTARA_KVM_SHIM_PARENT")?;
+    let vm = PathBuf::from(
+        std::env::var("RUNTARA_KVM_SHIM_VM_CGROUP").map_err(|_| "vm cgroup missing")?,
+    );
     fs::write(vm.join("cgroup.procs"), std::process::id().to_string())
         .map_err(os("joining the vm cgroup"))?;
     let files = libc::rlimit {
@@ -246,10 +247,10 @@ fn become_vmm() -> Result<()> {
         "RLIMIT_NOFILE",
     )?;
     if let (Ok(uid), Ok(gid)) = (
-        env_number::<u32>("FENDERS_SHIM_UID"),
-        env_number::<u32>("FENDERS_SHIM_GID"),
+        env_number::<u32>("RUNTARA_KVM_SHIM_UID"),
+        env_number::<u32>("RUNTARA_KVM_SHIM_GID"),
     ) {
-        let kvm: Vec<libc::gid_t> = std::env::var("FENDERS_SHIM_KVM_GID")
+        let kvm: Vec<libc::gid_t> = std::env::var("RUNTARA_KVM_SHIM_KVM_GID")
             .ok()
             .and_then(|g| g.parse().ok())
             .into_iter()
@@ -267,7 +268,8 @@ fn become_vmm() -> Result<()> {
     if unsafe { libc::getppid() } != parent {
         return Err("the shim exited".into());
     }
-    let launch = PathBuf::from(std::env::var("FENDERS_SHIM_LAUNCH").map_err(|_| "launch missing")?);
+    let launch =
+        PathBuf::from(std::env::var("RUNTARA_KVM_SHIM_LAUNCH").map_err(|_| "launch missing")?);
     let args: Vec<String> = VMM_DESCRIPTORS[..3]
         .iter()
         .map(|name| env_number::<RawFd>(name).map(|fd| format!("fd:{fd}")))
@@ -284,7 +286,7 @@ fn become_vmm() -> Result<()> {
     let mut command = Command::new(&launch);
     command.args(&args);
     for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("FENDERS_SHIM_") {
+        if name.to_string_lossy().starts_with("RUNTARA_KVM_SHIM_") {
             command.env_remove(name);
         }
     }
@@ -468,35 +470,41 @@ fn start(spec: &Spec) -> Result<Started> {
         .arg("vmm")
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .env("FENDERS_SHIM_PARENT", std::process::id().to_string())
-        .env("FENDERS_SHIM_VM_CGROUP", &vm)
-        .env("FENDERS_SHIM_LAUNCH", &launch)
-        .env("FENDERS_SHIM_RUNTIME_FD", runtime.as_raw_fd().to_string())
+        .env("RUNTARA_KVM_SHIM_PARENT", std::process::id().to_string())
+        .env("RUNTARA_KVM_SHIM_VM_CGROUP", &vm)
+        .env("RUNTARA_KVM_SHIM_LAUNCH", &launch)
         .env(
-            "FENDERS_SHIM_COMPONENT_FD",
+            "RUNTARA_KVM_SHIM_RUNTIME_FD",
+            runtime.as_raw_fd().to_string(),
+        )
+        .env(
+            "RUNTARA_KVM_SHIM_COMPONENT_FD",
             component.as_raw_fd().to_string(),
         )
-        .env("FENDERS_SHIM_ENV_FD", env.as_raw_fd().to_string())
-        .env("FENDERS_HOST_ORIGIN_FD", guest_end.as_raw_fd().to_string())
+        .env("RUNTARA_KVM_SHIM_ENV_FD", env.as_raw_fd().to_string())
         .env(
-            "FENDERS_DIAGNOSTICS_FD",
+            "RUNTARA_KVM_HOST_ORIGIN_FD",
+            guest_end.as_raw_fd().to_string(),
+        )
+        .env(
+            "RUNTARA_KVM_DIAGNOSTICS_FD",
             vm_ends.diagnostics.as_raw_fd().to_string(),
         )
         .env(
-            "FENDERS_GUEST_MEMORY_MIB",
+            "RUNTARA_KVM_GUEST_MEMORY_MIB",
             spec.guest.guest_memory_mib.to_string(),
         )
         // The shim keeps the lifetime; the VMM keeps no alarm of its own.
-        .env("FENDERS_LIFETIME_SECONDS", "0")
+        .env("RUNTARA_KVM_LIFETIME_SECONDS", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::from(vm_ends.stdout))
         .stderr(Stdio::from(vm_ends.stderr));
     if let (true, Some((uid, gid))) = (root, spec.ids) {
         command
-            .env("FENDERS_SHIM_UID", uid.to_string())
-            .env("FENDERS_SHIM_GID", gid.to_string());
+            .env("RUNTARA_KVM_SHIM_UID", uid.to_string())
+            .env("RUNTARA_KVM_SHIM_GID", gid.to_string());
         if let Some(kvm) = kvm_gid() {
-            command.env("FENDERS_SHIM_KVM_GID", kvm.to_string());
+            command.env("RUNTARA_KVM_SHIM_KVM_GID", kvm.to_string());
         }
     }
     for fd in [
@@ -865,7 +873,7 @@ async fn post_failed(spec: &Spec, relay: &relay::Relay, end: &End) -> bool {
     );
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     if let Ok(key) = HeaderValue::from_str(&format!(
-        "fenders-shim-outcome-{}-{}",
+        "runtara-kvm-shim-outcome-{}-{}",
         spec.run.execution, spec.run.generation
     )) {
         headers.insert(HeaderName::from_static("idempotency-key"), key);

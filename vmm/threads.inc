@@ -16,7 +16,7 @@ static void prepare_virtual_threads(void) {
         if(vdso_loaded) {
             struct kvm_device_attr attr={.group=KVM_VCPU_TSC_CTRL,.attr=KVM_VCPU_TSC_OFFSET,.addr=(uint64_t)(uintptr_t)&tsc_offset};
             if(!tsc_offset_known || ioctl(thread->cpu,KVM_SET_DEVICE_ATTR,&attr))
-                __atomic_store_n(&((struct fenders_clock *)(mem+FENDERS_CLOCK_PAGE))->valid,0u,__ATOMIC_RELEASE);
+                __atomic_store_n(&((struct guest_clock *)(mem+GUEST_CLOCK_PAGE))->valid,0u,__ATOMIC_RELEASE);
         }
         vcpu_features(kvm_handle,thread->cpu);
         set_syscall_msrs(thread->cpu);

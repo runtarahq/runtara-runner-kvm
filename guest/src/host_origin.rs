@@ -1,8 +1,8 @@
 //! The host origin: the one place a workflow reaches outside the VM. Its
 //! requests share one HTTP/2 connection over a stream `launch` hands the
-//! runtime as `/fenders/host-origin` (never a socket), and the shim relays
+//! runtime as `/runtara/host-origin` (never a socket), and the shim relays
 //! them to the run channel with the run's credential, which the guest never
-//! sees. They carry no `fenders-*` header: only the shim names the run.
+//! sees.
 //!
 //! Derived from Fenders' `runtime/guest` (Apache-2.0; see NOTICE).
 use http_body_util::BodyExt;
@@ -30,7 +30,7 @@ where
 
 /// The launch's host origin, `scheme://host:port`.
 pub fn origin() -> Option<String> {
-    std::env::var("FENDERS_HOST_ORIGIN")
+    std::env::var("RUNTARA_KVM_HOST_ORIGIN")
         .ok()
         .filter(|origin| !origin.is_empty())
 }
@@ -65,7 +65,7 @@ async fn sender() -> Result<Sender, Error> {
             Ok(sender.clone())
         };
     }
-    let file = std::fs::File::open("/fenders/host-origin").map_err(|_| unavailable())?;
+    let file = std::fs::File::open("/runtara/host-origin").map_err(|_| unavailable())?;
     let stream = std::os::unix::net::UnixStream::from(std::os::fd::OwnedFd::from(file));
     stream.set_nonblocking(true).map_err(|_| unavailable())?;
     let stream = tokio::net::UnixStream::from_std(stream).map_err(|_| unavailable())?;
@@ -84,15 +84,6 @@ async fn sender() -> Result<Sender, Error> {
 pub async fn send(
     mut request: hyper::Request<WasiBody>,
 ) -> Result<hyper::Response<WasiBody>, Error> {
-    let reserved: Vec<_> = request
-        .headers()
-        .keys()
-        .filter(|name| name.as_str().starts_with("fenders-"))
-        .cloned()
-        .collect();
-    for name in reserved {
-        request.headers_mut().remove(name);
-    }
     // HTTP/2 carries the authority in the URI, not a Host header.
     request.headers_mut().remove(hyper::header::HOST);
     *request.version_mut() = hyper::Version::HTTP_2;

@@ -108,7 +108,7 @@ static int invariant_tsc(void) {
     unsigned a,b,c,d;
     return __get_cpuid(0x80000007,&a,&b,&c,&d) && (d&(1u<<8));
 }
-// Copies the vDSO's loadable segments to their addresses at FENDERS_VDSO_BASE.
+// Copies the vDSO's loadable segments to their addresses at GUEST_VDSO_BASE.
 static int load_vdso(void) {
     size_t size=(size_t)(vdso_image_end-vdso_image);
     const Elf64_Ehdr *e=(const void *)vdso_image;
@@ -116,17 +116,17 @@ static int load_vdso(void) {
     for(unsigned i=0;i<e->e_phnum;i++) {
         const Elf64_Phdr *p=(const void *)(vdso_image+e->e_phoff+i*sizeof(Elf64_Phdr));
         if(p->p_type!=PT_LOAD)continue;
-        if(p->p_offset>size || p->p_filesz>size-p->p_offset || p->p_filesz>p->p_memsz || p->p_vaddr+p->p_memsz>FENDERS_VDSO_PAGES*PAGE)return 0;
-        memcpy(mem+FENDERS_VDSO_BASE+p->p_vaddr,vdso_image+p->p_offset,p->p_filesz);
+        if(p->p_offset>size || p->p_filesz>size-p->p_offset || p->p_filesz>p->p_memsz || p->p_vaddr+p->p_memsz>GUEST_VDSO_PAGES*PAGE)return 0;
+        memcpy(mem+GUEST_VDSO_BASE+p->p_vaddr,vdso_image+p->p_offset,p->p_filesz);
     }
-    permissions(FENDERS_VDSO_BASE,FENDERS_VDSO_PAGES*PAGE,1);
-    permissions(FENDERS_CLOCK_PAGE,PAGE,1|NX);
+    permissions(GUEST_VDSO_BASE,GUEST_VDSO_PAGES*PAGE,1);
+    permissions(GUEST_CLOCK_PAGE,PAGE,1|NX);
     return 1;
 }
 // Fills the clock page from vCPU `cpu`'s TSC: its frequency and offset, and
 // the host clocks read with the host TSC around them.
 static void calibrate_clock(int cpu) {
-    struct fenders_clock *page=(void *)(mem+FENDERS_CLOCK_PAGE);
+    struct guest_clock *page=(void *)(mem+GUEST_CLOCK_PAGE);
     page->valid=0;
     long khz=ioctl(cpu,KVM_GET_TSC_KHZ,0);if(khz<=0)return;
     struct kvm_device_attr attr={.group=KVM_VCPU_TSC_CTRL,.attr=KVM_VCPU_TSC_OFFSET,.addr=(uint64_t)(uintptr_t)&tsc_offset};
@@ -141,7 +141,7 @@ static void calibrate_clock(int cpu) {
     page->shift=32;page->mult=((uint64_t)1000000<<32)/(uint64_t)khz;
     uint32_t valid=0;
     for(unsigned i=0;i<4;i++) {
-        if((unsigned)clocks[i]>=FENDERS_CLOCKS)continue;
+        if((unsigned)clocks[i]>=GUEST_CLOCKS)continue;
         page->base_ns[clocks[i]]=(int64_t)now[i].tv_sec*1000000000+now[i].tv_nsec;valid|=1u<<clocks[i];
     }
     __atomic_store_n(&page->valid,valid,__ATOMIC_RELEASE);
@@ -270,14 +270,14 @@ static long stat_syscall(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t d,
 static long syscall_guest_inner(int cpu,struct kvm_regs *r) {
     uint64_t n=r->rax,a=r->rdi,b=r->rsi,c=*(uint64_t *)ptr(r->rsp,8),d=r->r10;
     ++syscall_count;
-    if(getenv("FENDERS_TRACE")) fprintf(DIAGNOSTICS,"syscall %llu (%llx,%llx,%llx,%llx)\n",(unsigned long long)n,(unsigned long long)a,(unsigned long long)b,(unsigned long long)c,(unsigned long long)d);
+    if(getenv("RUNTARA_KVM_TRACE")) fprintf(DIAGNOSTICS,"syscall %llu (%llx,%llx,%llx,%llx)\n",(unsigned long long)n,(unsigned long long)a,(unsigned long long)b,(unsigned long long)c,(unsigned long long)d);
     switch(n) {
     case 0: if(a==0)return 0;return result(read(host_fd(a),ptr(b,c),c));
     case 1: if(a==1 || a==2) return result(write(a,ptr(b,c),c));return result(write(host_fd(a),ptr(b,c),c));
     case 2: case 257: {
         uint64_t address=n==2?a:b,flags=n==2?b:c;
         char name[PATH_MAX];int error=guest_path(address,name);if(error)return error;
-        if(!strcmp(name,"/fenders/host-origin")) {
+        if(!strcmp(name,"/runtara/host-origin")) {
             if(host_origin_fd<0 || flags&O_ACCMODE)return -EACCES;
             return guest_fd(dup(host_origin_fd));
         }
@@ -445,11 +445,11 @@ static long syscall_guest_inner(int cpu,struct kvm_regs *r) {
     case 60: exit_virtual_thread();return 0;
     case 231: {
         struct rusage usage;CHECK(getrusage(RUSAGE_SELF,&usage));
-        fprintf(DIAGNOSTICS,"FENDERS_VMM_METRICS {\"peak_rss_kib\":%ld,\"guest_ram_mib\":%lu,\"virtual_threads\":%u,\"syscalls\":%lu}\n",usage.ru_maxrss,(unsigned long)(ram/(1024*1024)),thread_count,syscall_count);
+        fprintf(DIAGNOSTICS,"RUNTARA_KVM_VMM_METRICS {\"peak_rss_kib\":%ld,\"guest_ram_mib\":%lu,\"virtual_threads\":%u,\"syscalls\":%lu}\n",usage.ru_maxrss,(unsigned long)(ram/(1024*1024)),thread_count,syscall_count);
         fprintf(DIAGNOSTICS,"guest exit %llu; syscalls=%lu\n",(unsigned long long)a,syscall_count);exit(a?1:0);
     }
     case 63: {
-        struct utsname name={0};strcpy(name.sysname,"Fenders");strcpy(name.release,"0.1");strcpy(name.machine,"x86_64");memcpy(ptr(a,sizeof(name)),&name,sizeof(name));return 0;
+        struct utsname name={0};strcpy(name.sysname,"runtara-kvm");strcpy(name.release,"0.1");strcpy(name.machine,"x86_64");memcpy(ptr(a,sizeof(name)),&name,sizeof(name));return 0;
     }
     case 72: {
         int fd=a<=2?(int)a:host_fd(a);
@@ -520,7 +520,7 @@ int main(int argc,char **argv) {
         if(component_fd>=0?!fstat(component_fd,&st):!stat(component_path,&st)){component_dev=st.st_dev;component_ino=st.st_ino;component_known=1;}
     }
     signal(SIGALRM,timeout_handler);
-    const char *lifetime=getenv("FENDERS_LIFETIME_SECONDS");
+    const char *lifetime=getenv("RUNTARA_KVM_LIFETIME_SECONDS");
     // A deadline that cannot be set is not one the launcher goes on without:
     // where its confinement refuses the timer, a lifetime must be 0 and kept
     // by whoever started it, as its shim does.
@@ -532,7 +532,7 @@ int main(int argc,char **argv) {
     cpu_set_t allowed,pinned;CPU_ZERO(&allowed);CPU_ZERO(&pinned);CHECK(sched_getaffinity(0,sizeof(allowed),&allowed));
     for(unsigned i=0;i<CPU_SETSIZE;i++)if(CPU_ISSET(i,&allowed)){CPU_SET(i,&pinned);break;}
     CHECK(sched_setaffinity(0,sizeof(pinned),&pinned));
-    const char *guest_memory=getenv("FENDERS_GUEST_MEMORY_MIB");
+    const char *guest_memory=getenv("RUNTARA_KVM_GUEST_MEMORY_MIB");
     if(guest_memory){char *end;unsigned long mib=strtoul(guest_memory,&end,10);if(!*guest_memory || *end || mib<32 || mib>MAX_RAM/(1024*1024) || mib%2)return 2;ram=(uint64_t)mib*1024*1024;}
     mem=mmap(NULL,ram,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);if(mem==MAP_FAILED)fail("mmap");
     // Page tables sit just below the stack so their size can follow the RAM size.
@@ -544,7 +544,7 @@ int main(int argc,char **argv) {
     // SYSCALL enters this stub at CPL0; return at CPL0 without SYSRET.
     const uint8_t stub[]={0x52,0x66,0xba,0x10,0x05,0xef,0x5a,0x50,0x0f,0x20,0xd8,0x0f,0x22,0xd8,0x58,0xff,0xe1};
     memcpy(mem+0x80000,stub,sizeof(stub));permissions(0x80000,PAGE,1);
-    strcpy((char *)mem+ram-17664,"fenders-http-runtime");
+    strcpy((char *)mem+ram-17664,"runtime");
     strcpy((char *)mem+ram-17600,"/component.cwasm");
     CHECK(getrandom(mem+ram-512,16,0));
     uint64_t initial_sp=ram-24576,*stack=(void *)(mem+initial_sp);unsigned si=0;
@@ -560,7 +560,7 @@ int main(int argc,char **argv) {
     }
     stack[si++]=0;
     vdso_loaded=invariant_tsc() && load_vdso();
-    uint64_t aux[]={AT_SYSINFO_EHDR,vdso_loaded?FENDERS_VDSO_BASE:0,AT_PHDR,elf_phdr,AT_PHENT,sizeof(Elf64_Phdr),AT_PHNUM,elf_phnum,AT_PAGESZ,PAGE,AT_ENTRY,entry,AT_RANDOM,ram-512,AT_UID,0,AT_EUID,0,AT_GID,0,AT_EGID,0,AT_SECURE,0,AT_NULL,0};
+    uint64_t aux[]={AT_SYSINFO_EHDR,vdso_loaded?GUEST_VDSO_BASE:0,AT_PHDR,elf_phdr,AT_PHENT,sizeof(Elf64_Phdr),AT_PHNUM,elf_phnum,AT_PAGESZ,PAGE,AT_ENTRY,entry,AT_RANDOM,ram-512,AT_UID,0,AT_EUID,0,AT_GID,0,AT_EGID,0,AT_SECURE,0,AT_NULL,0};
     memcpy(stack+si,aux,sizeof(aux));
 #include "kvm.inc"
     vm_handle=vm;kvm_handle=kvm;vcpu_map_size=run_size;

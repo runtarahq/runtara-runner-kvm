@@ -45,7 +45,7 @@ pub struct Pipes {
 }
 
 /// The VM's ends: its standard output and error, and the launcher's
-/// `FENDERS_DIAGNOSTICS_FD`.
+/// `RUNTARA_KVM_DIAGNOSTICS_FD`.
 pub struct VmEnds {
     pub stdout: OwnedFd,
     pub stderr: OwnedFd,

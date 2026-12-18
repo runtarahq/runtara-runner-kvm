@@ -2,13 +2,13 @@
 
 A [runtara](https://github.com/runtarahq/runtara) runner that runs each
 workflow in a KVM virtual machine of its own. Its sandbox is built here:
-`fenders-shim` starts `launch`, which runs `runtime.elf` and the workflow
+`shim` starts `launch`, which runs `runtime.elf` and the workflow
 in the VM.
 
 | | What it is |
 |---|---|
 | `src/` | The runner, and its root helper |
-| `shim/` | `fenders-shim`, one per run: starts its VM, relays its calls to the run channel, reports how it ended |
+| `shim/` | `shim`, one per run: starts its VM, relays its calls to the run channel, reports how it ended |
 | `vmm/` | `launch`, the VMM: runs the guest in a KVM VM with no kernel, answering its system calls |
 | `guest/` | `runtime.elf`, the guest runtime: runs the compiled workflow, a WASI command, in the VM |
 | `compile/` | `compile`: checks a workflow's component and compiles it for the guest runtime |
@@ -38,7 +38,7 @@ cut to what this runner runs (`NOTICE`).
 ## A uid of each run's own
 
 It never runs as root. A small helper does what needs root, and nothing else:
-`runtara-runner-kvm-helper` starts each run's `fenders-shim` as root, and the
+`runtara-runner-kvm-helper` starts each run's `shim` as root, and the
 shim drops to a uid of that run's own. So a guest that escaped both its VM
 and the VMM's confinement would hold a uid that owns nothing: not the
 runner's, and not another run's.
@@ -75,7 +75,7 @@ rootless, a systemd user manager for the runner's user
 RUNTARA_EXECUTOR_SERVER_URL=https://runtara:7444 \
 RUNTARA_EXECUTOR_TLS_DIR=/etc/runtara-runner/tls \
 RUNTARA_EXECUTOR_STATE_DIR=/var/lib/runtara-runner \
-RUNTARA_RUNNER_KVM_SANDBOX=/opt/fenders-sandbox \
+RUNTARA_RUNNER_KVM_SANDBOX=/opt/runtara-runner-kvm/sandbox \
 RUNTARA_RUNNER_KVM_HELPER_SOCKET=/run/runtara-runner-kvm/helper.sock \
     runtara-runner-kvm
 ```
@@ -86,7 +86,7 @@ runtarahq/runtara-runner-process), and:
 | Variable | Meaning |
 |---|---|
 | `RUNTARA_EXECUTOR_STATE_DIR` | Where compiled workflows are kept |
-| `RUNTARA_RUNNER_KVM_SANDBOX` | The sandbox: `fenders-shim`, `launch`, `runtime.elf`, `compile`, and `SHA256SUMS`, which is checked |
+| `RUNTARA_RUNNER_KVM_SANDBOX` | The sandbox: `shim`, `launch`, `runtime.elf`, `compile`, and `SHA256SUMS`, which is checked |
 | `RUNTARA_RUNNER_KVM_MIN_FREE_MIB` | Free space a workflow is fetched and compiled with (default 2048). Short of it, a run is refused as lost, and its server places it again elsewhere |
 | `RUNTARA_RUNNER_KVM_HELPER_SOCKET` | The helper's socket: each run a uid of its own |
 | `RUNTARA_RUNNER_KVM_ROOTLESS` | `true`, without a helper: every run as the runner's own user |
@@ -118,8 +118,8 @@ systemd unit, and the sandbox (`sandbox/`), with `SHA256SUMS`.
 gh release download dev -R runtarahq/runtara-runner-kvm -p 'runtara-runner-kvm-*.tar.gz*'
 sha256sum --check runtara-runner-kvm-*.tar.gz.sha256
 tar -xzf runtara-runner-kvm-*.tar.gz
-sudo install -d -m 0755 /opt/fenders-sandbox
-sudo install -m 0755 runtara-runner-kvm-*/sandbox/* /opt/fenders-sandbox/
+sudo install -d -m 0755 /opt/runtara-runner-kvm/sandbox
+sudo install -m 0755 runtara-runner-kvm-*/sandbox/* /opt/runtara-runner-kvm/sandbox/
 ```
 
 ## Build and test

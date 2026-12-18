@@ -247,10 +247,10 @@ fn integer(
 }
 
 /// A name the guest's configuration may set: never one of the runtime's
-/// own (`FENDERS_*`).
+/// own (`RUNTARA_KVM_*`).
 fn env_name(name: &str) -> bool {
     !name.is_empty()
-        && !name.starts_with("FENDERS_")
+        && !name.starts_with("RUNTARA_KVM_")
         && (name.as_bytes()[0].is_ascii_alphabetic() || name.starts_with('_'))
         && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
@@ -375,7 +375,7 @@ impl Guest {
         for (name, value) in env {
             let value = value.as_str().ok_or("env values must be strings")?;
             if !env_name(name) || value.contains('\0') {
-                return Err("env names must be [A-Za-z_][A-Za-z0-9_]*, not FENDERS_*, and values without NUL".into());
+                return Err("env names must be [A-Za-z_][A-Za-z0-9_]*, not RUNTARA_KVM_*, and values without NUL".into());
             }
         }
         if serde_json::to_vec(env).map_or(usize::MAX, |bytes| bytes.len()) > 2048 {
@@ -392,23 +392,23 @@ impl Guest {
                 entries.insert(name.to_owned(), value);
             }
         };
-        set("FENDERS_FUEL", fuel.map(|n| n.to_string()));
-        set("FENDERS_FUEL_REFUEL", refuel.map(str::to_owned));
+        set("RUNTARA_KVM_FUEL", fuel.map(|n| n.to_string()));
+        set("RUNTARA_KVM_FUEL_REFUEL", refuel.map(str::to_owned));
         set(
-            "FENDERS_WASM_MEMORY_BYTES",
+            "RUNTARA_KVM_WASM_MEMORY_BYTES",
             Some((wasm_memory_mib * 1024 * 1024).to_string()),
         );
         set(
-            "FENDERS_WASM_STACK_BYTES",
+            "RUNTARA_KVM_WASM_STACK_BYTES",
             integer(guest, "wasm_stack_kib", None, 512, 65_536)?
                 .map(|kib| (kib * 1024).to_string()),
         );
-        set("FENDERS_HOST_ORIGIN", host_origin.clone());
+        set("RUNTARA_KVM_HOST_ORIGIN", host_origin.clone());
         for (name, field, high) in [
-            ("FENDERS_INSTANCES", "instances", 1000),
-            ("FENDERS_TABLE_ELEMENTS", "table_elements", 1_000_000),
-            ("FENDERS_TABLES", "tables", 1000),
-            ("FENDERS_MEMORIES", "memories", 1000),
+            ("RUNTARA_KVM_INSTANCES", "instances", 1000),
+            ("RUNTARA_KVM_TABLE_ELEMENTS", "table_elements", 1_000_000),
+            ("RUNTARA_KVM_TABLES", "tables", 1000),
+            ("RUNTARA_KVM_MEMORIES", "memories", 1000),
         ] {
             set(
                 name,
@@ -498,10 +498,10 @@ mod tests {
             environment(&spec),
             [
                 "A=b",
-                "FENDERS_FUEL=200000000",
-                "FENDERS_HOST_ORIGIN=http://api.runtara.internal:80",
-                "FENDERS_INSTANCES=1000",
-                "FENDERS_WASM_MEMORY_BYTES=25165824",
+                "RUNTARA_KVM_FUEL=200000000",
+                "RUNTARA_KVM_HOST_ORIGIN=http://api.runtara.internal:80",
+                "RUNTARA_KVM_INSTANCES=1000",
+                "RUNTARA_KVM_WASM_MEMORY_BYTES=25165824",
             ]
         );
     }
@@ -539,7 +539,7 @@ mod tests {
             ("fuel_refuel", json!("always")),
             ("host_origin", json!("ftp://x")),
             ("host_origin", json!("http://user@x")),
-            ("env", json!({"FENDERS_FUEL": "1"})),
+            ("env", json!({"RUNTARA_KVM_FUEL": "1"})),
             ("env", json!({"A": "nul\u{0}"})),
             ("env", json!({"1A": "x"})),
         ] {
@@ -565,7 +565,7 @@ mod tests {
         value["guest"]["wasm_stack_kib"] = json!(8192);
         let spec = parse(&value).unwrap();
         let environment = environment(&spec);
-        assert!(environment.contains(&"FENDERS_FUEL_REFUEL=yield".to_owned()));
-        assert!(environment.contains(&"FENDERS_WASM_STACK_BYTES=8388608".to_owned()));
+        assert!(environment.contains(&"RUNTARA_KVM_FUEL_REFUEL=yield".to_owned()));
+        assert!(environment.contains(&"RUNTARA_KVM_WASM_STACK_BYTES=8388608".to_owned()));
     }
 }

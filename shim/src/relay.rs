@@ -1,7 +1,7 @@
 //! The guest's host-bound origin: HTTP/2 from the runtime over the stream the
 //! VMM holds, each request relayed to the run channel with the credential
 //! added. The guest never sees the credential, and nothing it sends can name
-//! another run: authorization, binding and `fenders-*` headers are dropped.
+//! another run: authorization and binding headers are dropped.
 //!
 //! The answer is handed to the guest as the endpoint sends it, with no
 //! deadline of the relay's own, so a call may wait as long as its work
@@ -68,8 +68,7 @@ fn dropped(name: &HeaderName) -> bool {
             | "transfer-encoding"
             | "upgrade"
             | "content-length"
-    ) || name.starts_with("fenders-")
-        || name.starts_with("runtara-binding-")
+    ) || name.starts_with("runtara-binding-")
         || name == TRACE_HEADER
 }
 
@@ -460,7 +459,6 @@ mod tests {
             ("authorization", "Bearer guest-made"),
             ("proxy-authorization", "x"),
             ("runtara-binding-instance", "other-run"),
-            ("fenders-execution-identity", "x"),
             ("runtara-trace-id", "spoofed"),
             ("connection", "close"),
             ("runtara-outcome", "completed"),

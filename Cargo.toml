@@ -36,7 +36,7 @@ tempfile = "3"
 # The runner, and the sandbox it runs workflows in (scripts/build-sandbox.sh):
 # `compile` and the guest runtime, which share `engine` and one Wasmtime.
 [workspace]
-members = [".", "engine", "compile", "guest"]
+members = [".", "engine", "compile", "guest", "shim"]
 
 # One Wasmtime for `compile` and the guest runtime: a compiled workflow loads
 # only in the Wasmtime that compiled it. Move all three together.

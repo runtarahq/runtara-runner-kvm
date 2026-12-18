@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Builds the sandbox the runner runs workflows in, into OUT:
+#   fenders-shim  one per run: starts its VM and relays its calls (shim/)
 #   compile       checks a workflow's component and compiles it (compile/)
 #   runtime.elf   the guest runtime that runs it in the VM (guest/)
 # and writes OUT/SHA256SUMS over the sandbox's files OUT then holds. On
@@ -16,8 +17,9 @@ out=$(cd "$out" && pwd)
 target=x86_64-unknown-linux-musl
 cd "$here"
 
-cargo build --locked --release -p runtara-kvm-compile
+cargo build --locked --release -p runtara-kvm-compile -p runtara-kvm-shim
 install -m 0755 target/release/compile "$out/compile"
+install -m 0755 target/release/shim "$out/fenders-shim"
 
 # Static, not position-independent: the VM loads it where it was linked.
 cargo rustc --locked --profile guest -p runtara-kvm-guest --bin runtime --target "$target" \

@@ -19,5 +19,8 @@ Version 2.0:
             configuration of crates/fenders-component and runtime/guest
   compile/  from crates/fenders-component
   guest/    from runtime/guest
+  shim/     from crates/fenders-shim, with the parts of crates/fenders-node
+            it uses (its confinement, its cgroup destination limit, its
+            host-origin path check)
 
 Each derived file says so at its top.

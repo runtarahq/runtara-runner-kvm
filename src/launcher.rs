@@ -185,10 +185,9 @@ fn memory(limit_bytes: u64, component_bytes: u64) -> (u64, u64) {
     )
 }
 
-/// The shim's spec for `spec`'s run of `held` (Fenders' run contract).
+/// The shim's spec for `spec`'s run of `held` (shim/src/spec.rs).
 fn shim_spec(
     spec: &RunSpec,
-    artifact: &str,
     limits: &GuestLimits,
     held: &Held,
     sandbox: &Sandbox,
@@ -210,8 +209,6 @@ fn shim_spec(
         "artifact": {"component": held.compiled},
         "runtime": {"dir": sandbox.dir},
         "guest": {
-            "artifact": artifact,
-            "mode": "command",
             "cpu_percent": 100,
             "guest_memory_mib": guest,
             "host_memory_mib": guest + 32,
@@ -225,7 +222,6 @@ fn shim_spec(
             "table_elements": 1_000_000,
             "host_origin": "http://api.runtara.internal",
             "env": spec.env,
-            "output": {"redact_env": []},
         },
     });
     // The server's own guests (its compiler, its validator): the stack they
@@ -243,7 +239,6 @@ fn shim_spec(
 /// A workflow made ready: what a run starts from.
 pub struct Prepared {
     held: Held,
-    artifact: String,
     limits: GuestLimits,
 }
 
@@ -277,7 +272,6 @@ impl Launcher for KvmLauncher {
         self.cache.get(work.tenant, work.artifact).map(|held| {
             Ready::Prepared(Prepared {
                 held,
-                artifact: work.artifact.to_owned(),
                 limits: work.limits,
             })
         })
@@ -306,7 +300,6 @@ impl Launcher for KvmLauncher {
             .await?;
         Ok(Ready::Prepared(Prepared {
             held,
-            artifact: work.artifact.to_owned(),
             limits: work.limits,
         }))
     }
@@ -325,7 +318,6 @@ impl Launcher for KvmLauncher {
         let unit = format!("{UNIT_PREFIX}{run}");
         let shim_spec = shim_spec(
             spec,
-            &ready.artifact,
             &ready.limits,
             &ready.held,
             &self.sandbox,
@@ -776,7 +768,6 @@ mod tests {
         };
         let made = shim_spec(
             &spec,
-            &"a".repeat(64),
             &GuestLimits::default(),
             &held,
             &sandbox,
@@ -807,14 +798,7 @@ mod tests {
         };
         let mut long = spec;
         long.lifetime_seconds = 3600;
-        let made = shim_spec(
-            &long,
-            &"a".repeat(64),
-            &platform,
-            &held,
-            &sandbox,
-            json!({}),
-        );
+        let made = shim_spec(&long, &platform, &held, &sandbox, json!({}));
         assert_eq!(made["guest"]["fuel_refuel"], "yield");
         assert_eq!(made["guest"]["wasm_stack_kib"], 8192);
         assert_eq!(made["guest"]["lifetime_seconds"], 900);

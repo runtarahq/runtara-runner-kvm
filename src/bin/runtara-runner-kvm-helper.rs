@@ -1,7 +1,7 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `runtara-runner-kvm-helper`: what runtara-runner-kvm cannot do without
-//! root, and nothing else. It starts each run's `fenders-shim` as root, in a
+//! root, and nothing else. It starts each run's `shim` as root, in a
 //! system scope of its own, and the shim drops to a uid of that run's own.
 //! So a guest that escaped its VM and the VMM's confinement holds a uid that
 //! owns nothing, not the runner's, and not another run's.
@@ -9,7 +9,7 @@
 //! It serves one runner, by uid (`SO_PEERCRED`), on a Unix socket. The
 //! runner never names what root acts on:
 //! - the uid is the helper's pick, from its range;
-//! - the sandbox (`fenders-shim`, `launch`, `runtime.elf`) is the helper's;
+//! - the sandbox (`shim`, `launch`, `runtime.elf`) is the helper's;
 //! - the compiled workflow comes as an open descriptor, copied into the
 //!   run's own directory, readable by the run's uid alone;
 //! - the shim's spec is written by the helper, from the fields it takes:
@@ -21,7 +21,7 @@
 //! runtara-runner-kvm-helper, as root:
 //!     RUNTARA_RUNNER_KVM_HELPER_SOCKET   default /run/runtara-runner-kvm/helper.sock
 //!     RUNTARA_RUNNER_KVM_HELPER_RUNNER   the runner's user: the one uid served
-//!     RUNTARA_RUNNER_KVM_HELPER_SANDBOX  Fenders' sandbox, root's own
+//!     RUNTARA_RUNNER_KVM_HELPER_SANDBOX  the sandbox, root's own
 //!     RUNTARA_RUNNER_KVM_HELPER_UIDS     the runs' uids, default 61000-61999
 //!     RUNTARA_RUNNER_KVM_HELPER_STATE    default /var/lib/runtara-runner-kvm-helper
 //! ```
@@ -274,10 +274,9 @@ fn serve(helper: &Helper, stream: UnixStream) {
         .arg(format!("--slice={SLICE}"))
         .arg(format!("--unit={unit}"))
         .arg("--")
-        .arg(helper.sandbox.join("fenders-shim"))
+        .arg(helper.sandbox.join("shim"))
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-        .env("FENDERS_LOG_FORMAT", "json")
         .stdin(Stdio::piped())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))
@@ -342,7 +341,7 @@ fn serve(helper: &Helper, stream: UnixStream) {
 fn sandbox_digest(sandbox: &Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
-    for file in ["fenders-shim", "launch", "runtime.elf", "compile"] {
+    for file in ["shim", "launch", "runtime.elf", "compile"] {
         digest.update(std::fs::read(sandbox.join(file))?);
     }
     Ok(digest
@@ -396,7 +395,7 @@ fn helper() -> Result<(), String> {
     let sandbox: PathBuf = var("RUNTARA_RUNNER_KVM_HELPER_SANDBOX")
         .ok_or("RUNTARA_RUNNER_KVM_HELPER_SANDBOX is required")?
         .into();
-    for file in ["fenders-shim", "launch", "runtime.elf"] {
+    for file in ["shim", "launch", "runtime.elf"] {
         let metadata = std::fs::metadata(sandbox.join(file))
             .map_err(|error| format!("the sandbox's {file}: {error}"))?;
         // Root starts these: nobody else may change them.

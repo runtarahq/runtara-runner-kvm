@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/runtarahq/runtara-runner-kvm"
-description = "A runtara runner: each workflow run in a KVM virtual machine of its own, by Fenders' sandbox, on runtara's executor protocol"
+description = "A runtara runner: each workflow run in a KVM virtual machine of its own, on runtara's executor protocol"
 publish = false
 
 # runtara's crates are not published: they come from its repository, at the
@@ -33,5 +33,25 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 tempfile = "3"
 
+# The runner, and the sandbox it runs workflows in (scripts/build-sandbox.sh):
+# `compile` and the guest runtime, which share `engine` and one Wasmtime.
+[workspace]
+members = [".", "engine", "compile", "guest", "shim"]
+
+# One Wasmtime for `compile` and the guest runtime: a compiled workflow loads
+# only in the Wasmtime that compiled it. Move all three together.
+[workspace.dependencies]
+wasmtime = { version = "=50.0.4", default-features = false, features = ["anyhow", "std", "runtime", "component-model", "component-model-async", "async"] }
+wasmtime-wasi = { version = "=50.0.4", default-features = false, features = ["p2", "p3"] }
+wasmtime-wasi-http = "=50.0.4"
+
 [profile.release]
 strip = true
+
+# The guest runtime, built static for the engine's target.
+[profile.guest]
+inherits = "release"
+panic = "abort"
+lto = true
+codegen-units = 1
+strip = "debuginfo"

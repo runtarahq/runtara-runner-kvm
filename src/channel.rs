@@ -7,7 +7,7 @@
 //! SDK's [`Relay`], which attaches it.
 //!
 //! On the endpoint, under each run's prefix (`/r/<lease>`):
-//! - `POST /v1/run/output`: the guest's output (Fenders' batches), kept as
+//! - `POST /v1/run/output`: the guest's output (the shim's batches), kept as
 //!   the run's standard error;
 //! - `POST /v1/run/outcome` from the shim itself (its idempotency key says
 //!   so): the failed outcome of a run whose guest posted none, kept as how
@@ -35,7 +35,7 @@ const REQUEST_LIMIT: usize = 4 * 1024 * 1024;
 /// The guest output kept per run, as runtara's own runner keeps.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// How the shim marks the failed outcome it posts itself.
-const SHIM_OUTCOME_KEY: &str = "fenders-shim-outcome-";
+const SHIM_OUTCOME_KEY: &str = "runtara-kvm-shim-outcome-";
 
 type Body = UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -167,7 +167,7 @@ impl Endpoint {
 }
 
 impl Lease {
-    /// The spec's `channel` (Fenders' run contract). It carries the run's
+    /// The spec's `channel` (shim/src/spec.rs). It carries the run's
     /// credential: never logged.
     pub fn channel(&self) -> Value {
         json!({

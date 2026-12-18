@@ -1,9 +1,8 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Each run in a KVM virtual machine of its own: Fenders' `fenders-shim`
-//! (its run contract, docs/RUN-CONTRACT.md in Fenders), started in a cgroup
-//! scope of its own, which starts `launch` and runs `runtime.elf` and the
-//! workflow in the VM.
+//! Each run in a KVM virtual machine of its own: the sandbox's shim (its
+//! spec is shim/src/spec.rs), started in a cgroup scope of its own, which
+//! starts `launch` and runs `runtime.elf` and the workflow in the VM.
 //!
 //! The shim is given a run channel of this runner's ([`crate::channel`]),
 //! never the run's real one: the launch credential stays here.
@@ -46,17 +45,17 @@ const MAX_REFUELLING_LIFETIME: u64 = 15 * 60;
 /// this leaves a margin.
 const CODE_PER_COMPONENT_BYTE: u64 = 6;
 
-/// Fenders' sandbox: `fenders-shim`, `launch`, `runtime.elf` and `compile`.
+/// The sandbox: `shim`, `launch`, `runtime.elf` and `compile`.
 #[derive(Clone, Debug)]
 pub struct Sandbox {
     pub dir: PathBuf,
 }
 
 impl Sandbox {
-    pub const FILES: [&str; 4] = ["fenders-shim", "launch", "runtime.elf", "compile"];
+    pub const FILES: [&str; 4] = ["shim", "launch", "runtime.elf", "compile"];
 
     pub fn shim(&self) -> PathBuf {
-        self.dir.join("fenders-shim")
+        self.dir.join("shim")
     }
 
     pub fn compile(&self) -> PathBuf {
@@ -133,7 +132,7 @@ pub async fn helper_sandbox(socket: &Path) -> Result<String, String> {
 pub fn sandbox_digest(sandbox: &Sandbox) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
-    for file in ["fenders-shim", "launch", "runtime.elf", "compile"] {
+    for file in ["shim", "launch", "runtime.elf", "compile"] {
         digest.update(std::fs::read(sandbox.dir.join(file))?);
     }
     Ok(crate::cache::hex(&digest.finalize()))
@@ -185,10 +184,9 @@ fn memory(limit_bytes: u64, component_bytes: u64) -> (u64, u64) {
     )
 }
 
-/// The shim's spec for `spec`'s run of `held` (Fenders' run contract).
+/// The shim's spec for `spec`'s run of `held` (shim/src/spec.rs).
 fn shim_spec(
     spec: &RunSpec,
-    artifact: &str,
     limits: &GuestLimits,
     held: &Held,
     sandbox: &Sandbox,
@@ -210,8 +208,6 @@ fn shim_spec(
         "artifact": {"component": held.compiled},
         "runtime": {"dir": sandbox.dir},
         "guest": {
-            "artifact": artifact,
-            "mode": "command",
             "cpu_percent": 100,
             "guest_memory_mib": guest,
             "host_memory_mib": guest + 32,
@@ -225,7 +221,6 @@ fn shim_spec(
             "table_elements": 1_000_000,
             "host_origin": "http://api.runtara.internal",
             "env": spec.env,
-            "output": {"redact_env": []},
         },
     });
     // The server's own guests (its compiler, its validator): the stack they
@@ -243,7 +238,6 @@ fn shim_spec(
 /// A workflow made ready: what a run starts from.
 pub struct Prepared {
     held: Held,
-    artifact: String,
     limits: GuestLimits,
 }
 
@@ -277,7 +271,6 @@ impl Launcher for KvmLauncher {
         self.cache.get(work.tenant, work.artifact).map(|held| {
             Ready::Prepared(Prepared {
                 held,
-                artifact: work.artifact.to_owned(),
                 limits: work.limits,
             })
         })
@@ -306,7 +299,6 @@ impl Launcher for KvmLauncher {
             .await?;
         Ok(Ready::Prepared(Prepared {
             held,
-            artifact: work.artifact.to_owned(),
             limits: work.limits,
         }))
     }
@@ -325,7 +317,6 @@ impl Launcher for KvmLauncher {
         let unit = format!("{UNIT_PREFIX}{run}");
         let shim_spec = shim_spec(
             spec,
-            &ready.artifact,
             &ready.limits,
             &ready.held,
             &self.sandbox,
@@ -346,7 +337,6 @@ impl Launcher for KvmLauncher {
                     .arg(format!("--unit={unit}"))
                     .arg("--")
                     .arg(self.sandbox.shim())
-                    .env("FENDERS_LOG_FORMAT", "json")
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
@@ -569,7 +559,7 @@ fn end_report(log: &[u8]) -> Option<Value> {
         .find(|line| line["message"] == "run ended")
 }
 
-/// The codes Fenders' shim reports, as runtara's failures carry them.
+/// The codes the shim reports, as runtara's failures carry them.
 fn code(code: &str) -> &'static str {
     match code {
         "STOPPED" => "STOPPED",
@@ -776,7 +766,6 @@ mod tests {
         };
         let made = shim_spec(
             &spec,
-            &"a".repeat(64),
             &GuestLimits::default(),
             &held,
             &sandbox,
@@ -807,14 +796,7 @@ mod tests {
         };
         let mut long = spec;
         long.lifetime_seconds = 3600;
-        let made = shim_spec(
-            &long,
-            &"a".repeat(64),
-            &platform,
-            &held,
-            &sandbox,
-            json!({}),
-        );
+        let made = shim_spec(&long, &platform, &held, &sandbox, json!({}));
         assert_eq!(made["guest"]["fuel_refuel"], "yield");
         assert_eq!(made["guest"]["wasm_stack_kib"], 8192);
         assert_eq!(made["guest"]["lifetime_seconds"], 900);

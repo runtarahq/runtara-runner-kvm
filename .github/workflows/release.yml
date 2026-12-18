@@ -35,8 +35,8 @@ jobs:
         id: version
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "name=${GITHUB_REF_runtara-runner-kvm#v}" >> "$GITHUB_OUTPUT"
-            echo "release=${GITHUB_REF_runtara-runner-kvm}" >> "$GITHUB_OUTPUT"
+            echo "name=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "release=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
             echo "name=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
             echo "release=dev" >> "$GITHUB_OUTPUT"

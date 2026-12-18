@@ -201,7 +201,7 @@ const VMM_KVM_REQUESTS: &[u64] = &[
 /// loaded before the launcher is executed; the launcher's own filter then
 /// refuses it.
 const VMM: &str = "read write readv writev pread64 pwrite64 close fstat newfstatat statx lseek openat access readlinkat getdents64 mmap mprotect munmap mremap madvise brk rt_sigaction rt_sigprocmask rt_sigreturn futex set_robust_list set_tid_address rseq getrandom clock_gettime clock_nanosleep nanosleep getpid gettid getrusage sched_getaffinity sched_yield dup restart_syscall exit exit_group execve fadvise64 ftruncate fsync fdatasync poll ppoll epoll_create1 epoll_ctl epoll_wait epoll_pwait eventfd2";
-fn seccomp(library: &Library, dns: bool) -> Result<()> {
+fn seccomp(library: &Library) -> Result<()> {
     unsafe {
         let init: libloading::Symbol<unsafe extern "C" fn(u32) -> *mut c_void> =
             library.get(b"seccomp_init").map_err(|_| internal())?;
@@ -277,13 +277,12 @@ fn seccomp(library: &Library, dns: bool) -> Result<()> {
                     &[eq(0, libc::PR_SET_DUMPABLE as u64), eq(1, 0)],
                     allow,
                 )?;
-                // What the launcher calls on sockets, and no more: it accepts
-                // with accept4 and sends and receives with sendto and
-                // recvfrom, never with accept, sendmsg or recvmsg (which
-                // would also pass descriptors).
-                for name in "accept4 connect bind shutdown getsockname getpeername memfd_create"
-                    .split_whitespace()
-                {
+                // What the launcher calls on the one socket it has, the
+                // guest's host-origin stream, and no more: it makes no
+                // socket, connects, binds or accepts none, and sends and
+                // receives with sendto and recvfrom, never with sendmsg or
+                // recvmsg (which would also pass descriptors).
+                for name in "shutdown getsockname getpeername".split_whitespace() {
                     rule(name, &[], allow)?;
                 }
                 // And with what arguments. An `int` argument is compared in
@@ -348,22 +347,6 @@ fn seccomp(library: &Library, dns: bool) -> Result<()> {
                     &[eq(0, libc::PR_SET_NO_NEW_PRIVS as u64), eq(1, 1)],
                     allow,
                 )?;
-                for (kind, protocols) in [(1, [0, 6]), (2, [0, 17])] {
-                    if kind == 2 && !dns {
-                        continue;
-                    }
-                    for protocol in protocols {
-                        rule(
-                            "socket",
-                            &[
-                                eq(0, 2),
-                                masked(1, !(0x80000 | 0x800), kind),
-                                eq(2, protocol),
-                            ],
-                            allow,
-                        )?;
-                    }
-                }
                 // The launcher's KVM calls, each by its whole request
                 // value: direction and size as well as number. Matched on
                 // the number alone, 0xa3 was KVM_ENABLE_CAP as much as the
@@ -467,13 +450,13 @@ fn executable_paths_io(binary: &Path) -> std::result::Result<Vec<(PathBuf, u64)>
 }
 /// Confines this process, which is to become `launch`: Landlock lets it
 /// execute `launch` and its loader, read its libraries, and use `/dev/kvm`,
-/// and nothing else of the filesystem, and connect no TCP port but `ports`;
-/// seccomp allows the calls `launch` makes ([`VMM`] and those allowed by
-/// argument), and `dns` its resolver's datagrams.
+/// and nothing else of the filesystem, and connect no TCP port; seccomp
+/// allows the calls `launch` makes ([`VMM`] and those allowed by argument),
+/// and no socket of its own.
 ///
 /// Call it in a fresh single-threaded process, just before it executes
 /// `launch`.
-pub fn vmm(launch: &Path, ports: &[u16], dns: bool) -> Result<i64> {
+pub fn vmm(launch: &Path) -> Result<i64> {
     if std::fs::read_dir("/proc/self/task")
         .map_err(|error| format!("/proc/self/task: {error}"))?
         .count()
@@ -488,8 +471,8 @@ pub fn vmm(launch: &Path, ports: &[u16], dns: bool) -> Result<i64> {
     privileges()?;
     // Abstract Unix sockets and signals of other domains are both out of
     // reach.
-    let abi = landlock_scoped(&paths, &[], ports, 3)?;
-    seccomp(&library, dns)?;
+    let abi = landlock_scoped(&paths, &[], &[], 3)?;
+    seccomp(&library)?;
     Ok(abi)
 }
 /// What a run's shim is confined to once it has started its VMM and dropped

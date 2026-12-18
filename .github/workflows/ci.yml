@@ -93,7 +93,7 @@ jobs:
         run: |
           sudo apt-get install -y musl-tools
           scripts/build-sandbox.sh /tmp/built
-          sudo install -m 0755 -o root -g root /tmp/built/fenders-shim /tmp/built/compile /tmp/built/runtime.elf /opt/fenders-sandbox/
+          sudo install -m 0755 -o root -g root /tmp/built/fenders-shim /tmp/built/launch /tmp/built/compile /tmp/built/runtime.elf /opt/fenders-sandbox/
           (cd /opt/fenders-sandbox && sudo sha256sum fenders-shim launch runtime.elf compile | sudo tee SHA256SUMS)
       - name: The helper, as root
         run: |

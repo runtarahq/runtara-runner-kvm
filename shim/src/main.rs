@@ -280,7 +280,7 @@ fn become_vmm() -> Result<()> {
         kept.extend(env_number::<RawFd>(name).ok());
     }
     close_others(&kept)?;
-    confine::vmm(&launch, &[], false).map_err(|why| format!("confinement: {why}"))?;
+    confine::vmm(&launch).map_err(|why| format!("confinement: {why}"))?;
     let mut command = Command::new(&launch);
     command.args(&args);
     for (name, _) in std::env::vars_os() {

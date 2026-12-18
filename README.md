@@ -109,7 +109,8 @@ Ready to run on Linux x86-64 (glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+), n
 compile needed:
 - every push to main: `runtara-runner-kvm-<commit12>.tar.gz` on the rolling `dev`
   pre-release;
-- every tag `vX.Y.Z`: the release `vX.Y.Z`, `runtara-runner-kvm-X.Y.Z.tar.gz`.
+- a release `vX.Y.Z`: `runtara-runner-kvm-X.Y.Z.tar.gz`, a build of main
+  promoted unchanged (by Runtara Cloud's Promote workflow); a tag builds nothing.
 
 Each has its `.sha256` and holds the runner, its helper and the helper's
 systemd unit, and the sandbox (`sandbox/`), with `SHA256SUMS`.

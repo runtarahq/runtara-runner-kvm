@@ -1,9 +1,11 @@
 name: release
 # Linux x86-64 builds of runtara-runner-kvm, ready to run, no compile needed:
-# - every push to main: runtara-runner-kvm-<commit12>.tar.gz on the rolling `dev`
-#   pre-release (the newest 10 commits' builds and every one of the last 7
-#   days are kept, at most 100);
-# - a tag vX.Y.Z: the release vX.Y.Z, with runtara-runner-kvm-X.Y.Z.tar.gz.
+# every push to main builds runtara-runner-kvm-<commit12>.tar.gz once and adds
+# it to the rolling `dev` pre-release (the newest 10 commits' builds and every
+# one of the last 7 days are kept, at most 100).
+# A release is such a build promoted unchanged, by Runtara Cloud's Promote
+# workflow: its commit tagged vX.Y.Z and the build published as
+# runtara-runner-kvm-X.Y.Z.tar.gz, the same bytes. So a tag builds nothing.
 # Each holds the runner, its helper and the helper's systemd unit, the sandbox
 # (sandbox/: shim, launch, runtime.elf, compile, built here), LICENSE,
 # LICENSE-APACHE, NOTICE, revisions.env and SHA256SUMS under one directory
@@ -12,7 +14,6 @@ name: release
 on:
   push:
     branches: [main]
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 # Queue rather than cancel: an interrupted publish leaves a partial release.
 concurrency:
   group: release-${{ github.ref }}
@@ -33,14 +34,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Version
         id: version
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "name=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-            echo "release=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
-            echo "release=dev" >> "$GITHUB_OUTPUT"
-          fi
+        run: echo "name=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
       - run: cargo build --release --locked
       - run: scripts/build-sandbox.sh dist/sandbox
       - name: Package
@@ -69,18 +63,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE: ${{ steps.version.outputs.release }}
           BUILD: ${{ steps.version.outputs.name }}
         run: |
           set -euo pipefail
           cd dist
           bundle="runtara-runner-kvm-$BUILD.tar.gz"
-          if [ "$RELEASE" != dev ]; then
-            gh release create "$RELEASE" --verify-tag --title "$RELEASE" \
-              --notes "runtara-runner-kvm $RELEASE for Linux x86-64: $bundle (checked against its .sha256)." \
-              "$bundle" "$bundle.sha256"
-            exit 0
-          fi
           notes="Builds of main, one per push: runtara-runner-kvm-COMMIT.tar.gz, the newest 10 commits and every one of the last 7 days. Newest: $bundle, built from ${GITHUB_SHA}."
           if gh release view dev >/dev/null 2>&1; then
             gh release upload dev --clobber "$bundle" "$bundle.sha256"

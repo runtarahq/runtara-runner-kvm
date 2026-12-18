@@ -1396,12 +1396,12 @@ dependencies = [
 [[package]]
 name = "runtara-durable-keys"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara-compiler?rev=4f457dd063c4a3e291ba2c90669ce29f3b4cd115#4f457dd063c4a3e291ba2c90669ce29f3b4cd115"
+source = "git+https://github.com/runtarahq/runtara-durable-keys?rev=9d1ab592e26b45f38a2afa2dd06ca3f5daec473e#9d1ab592e26b45f38a2afa2dd06ca3f5daec473e"
 
 [[package]]
 name = "runtara-executor-protocol"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara?rev=a889e452c802d4df96821658d0d48b0a9e800238#a889e452c802d4df96821658d0d48b0a9e800238"
+source = "git+https://github.com/runtarahq/runtara?rev=a516ba92d8a197659982d752a6449b5c32a40222#a516ba92d8a197659982d752a6449b5c32a40222"
 dependencies = [
  "serde",
 ]
@@ -1491,7 +1491,7 @@ dependencies = [
 [[package]]
 name = "runtara-runner-sdk"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara?rev=a889e452c802d4df96821658d0d48b0a9e800238#a889e452c802d4df96821658d0d48b0a9e800238"
+source = "git+https://github.com/runtarahq/runtara?rev=a516ba92d8a197659982d752a6449b5c32a40222#a516ba92d8a197659982d752a6449b5c32a40222"
 dependencies = [
  "async-trait",
  "axum",
@@ -1521,7 +1521,7 @@ dependencies = [
 [[package]]
 name = "runtara-workflow-api"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara?rev=a889e452c802d4df96821658d0d48b0a9e800238#a889e452c802d4df96821658d0d48b0a9e800238"
+source = "git+https://github.com/runtarahq/runtara?rev=a516ba92d8a197659982d752a6449b5c32a40222#a516ba92d8a197659982d752a6449b5c32a40222"
 dependencies = [
  "runtara-durable-keys",
  "serde",

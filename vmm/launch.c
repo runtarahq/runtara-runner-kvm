@@ -8,6 +8,13 @@
 // Derived from Fenders' runtime/native/launch.c (Apache-2.0; see NOTICE).
 #define _GNU_SOURCE
 #include <linux/kvm.h>
+/* Older kernel headers (before 5.16) lack these; the release builds on one. */
+#ifndef KVM_VCPU_TSC_CTRL
+#define KVM_VCPU_TSC_CTRL 0
+#endif
+#ifndef KVM_VCPU_TSC_OFFSET
+#define KVM_VCPU_TSC_OFFSET 0
+#endif
 #include <linux/seccomp.h>
 #include <linux/filter.h>
 #include <stddef.h>

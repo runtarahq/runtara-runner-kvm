@@ -1,9 +1,8 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Each run in a KVM virtual machine of its own: Fenders' `fenders-shim`
-//! (its run contract, docs/RUN-CONTRACT.md in Fenders), started in a cgroup
-//! scope of its own, which starts `launch` and runs `runtime.elf` and the
-//! workflow in the VM.
+//! Each run in a KVM virtual machine of its own: the sandbox's shim (its
+//! spec is shim/src/spec.rs), started in a cgroup scope of its own, which
+//! starts `launch` and runs `runtime.elf` and the workflow in the VM.
 //!
 //! The shim is given a run channel of this runner's ([`crate::channel`]),
 //! never the run's real one: the launch credential stays here.
@@ -561,7 +560,7 @@ fn end_report(log: &[u8]) -> Option<Value> {
         .find(|line| line["message"] == "run ended")
 }
 
-/// The codes Fenders' shim reports, as runtara's failures carry them.
+/// The codes the shim reports, as runtara's failures carry them.
 fn code(code: &str) -> &'static str {
     match code {
         "STOPPED" => "STOPPED",

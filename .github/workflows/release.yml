@@ -4,8 +4,10 @@ name: release
 #   pre-release (the newest 10 commits' builds and every one of the last 7
 #   days are kept, at most 100);
 # - a tag vX.Y.Z: the release vX.Y.Z, with runtara-runner-kvm-X.Y.Z.tar.gz.
-# Each holds the runner, its helper and the helper's systemd unit, LICENSE, revisions.env and SHA256SUMS
-# under one directory named for the build, with its .sha256.
+# Each holds the runner, its helper and the helper's systemd unit, the sandbox
+# (sandbox/: shim, launch, runtime.elf, compile, built here), LICENSE,
+# LICENSE-APACHE, NOTICE, revisions.env and SHA256SUMS under one directory
+# named for the build, with its .sha256.
 # Built on Ubuntu 22.04: it runs where glibc is 2.35 or newer.
 on:
   push:
@@ -26,7 +28,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
+          target: x86_64-unknown-linux-musl
           cache: false
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Version
         id: version
         run: |
@@ -38,6 +42,7 @@ jobs:
             echo "release=dev" >> "$GITHUB_OUTPUT"
           fi
       - run: cargo build --release --locked
+      - run: scripts/build-sandbox.sh dist/sandbox
       - name: Package
         env:
           VERSION: runtara-runner-kvm-${{ steps.version.outputs.name }}
@@ -46,8 +51,11 @@ jobs:
           mkdir -p "dist/$VERSION"
           install -m 0555 target/release/runtara-runner-kvm target/release/runtara-runner-kvm-helper "dist/$VERSION/"
           install -m 0444 deploy/runtara-runner-kvm-helper.service "dist/$VERSION/"
-          install -m 0444 LICENSE revisions.env "dist/$VERSION/"
-          (cd "dist/$VERSION" && sha256sum * > SHA256SUMS)
+          install -m 0444 LICENSE LICENSE-APACHE NOTICE revisions.env "dist/$VERSION/"
+          install -d "dist/$VERSION/sandbox"
+          install -m 0555 dist/sandbox/{fenders-shim,launch,runtime.elf,compile} "dist/$VERSION/sandbox/"
+          install -m 0444 dist/sandbox/SHA256SUMS "dist/$VERSION/sandbox/"
+          (cd "dist/$VERSION" && sha256sum $(find . -type f ! -name SHA256SUMS -printf '%P\n' | sort) > SHA256SUMS)
           cd dist
           tarball="$VERSION.tar.gz"
           tar --sort=name --owner=0 --group=0 --numeric-owner \
@@ -56,6 +64,7 @@ jobs:
           [[ $(tar -tzf "$tarball" | cut -d/ -f1 | sort -u) == "$VERSION" ]]
           mkdir unpacked && tar -xzf "$tarball" -C unpacked
           (cd "unpacked/$VERSION" && sha256sum --check SHA256SUMS && ./runtara-runner-kvm --version)
+          (cd "unpacked/$VERSION/sandbox" && sha256sum --check SHA256SUMS)
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

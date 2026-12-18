@@ -21,7 +21,7 @@
 //! runtara-runner-kvm-helper, as root:
 //!     RUNTARA_RUNNER_KVM_HELPER_SOCKET   default /run/runtara-runner-kvm/helper.sock
 //!     RUNTARA_RUNNER_KVM_HELPER_RUNNER   the runner's user: the one uid served
-//!     RUNTARA_RUNNER_KVM_HELPER_SANDBOX  Fenders' sandbox, root's own
+//!     RUNTARA_RUNNER_KVM_HELPER_SANDBOX  the sandbox, root's own
 //!     RUNTARA_RUNNER_KVM_HELPER_UIDS     the runs' uids, default 61000-61999
 //!     RUNTARA_RUNNER_KVM_HELPER_STATE    default /var/lib/runtara-runner-kvm-helper
 //! ```

@@ -7,7 +7,7 @@
 //! SDK's [`Relay`], which attaches it.
 //!
 //! On the endpoint, under each run's prefix (`/r/<lease>`):
-//! - `POST /v1/run/output`: the guest's output (Fenders' batches), kept as
+//! - `POST /v1/run/output`: the guest's output (the shim's batches), kept as
 //!   the run's standard error;
 //! - `POST /v1/run/outcome` from the shim itself (its idempotency key says
 //!   so): the failed outcome of a run whose guest posted none, kept as how
@@ -167,7 +167,7 @@ impl Endpoint {
 }
 
 impl Lease {
-    /// The spec's `channel` (Fenders' run contract). It carries the run's
+    /// The spec's `channel` (shim/src/spec.rs). It carries the run's
     /// credential: never logged.
     pub fn channel(&self) -> Value {
         json!({

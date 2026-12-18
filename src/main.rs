@@ -1,7 +1,8 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `runtara-runner-kvm`: a runtara runner that runs each workflow in a KVM
-//! virtual machine of its own ([`launcher`]), by Fenders' sandbox.
+//! virtual machine of its own ([`launcher`]), by its sandbox (shim/, vmm/,
+//! guest/, compile/).
 //!
 //! It is runtara's runner SDK (`runtara-runner-sdk`: registration with its
 //! servers, the placement API over mutual TLS or pulled, placement groups,
@@ -13,7 +14,7 @@
 //!     RUNTARA_EXECUTOR_TLS_DIR, RUNTARA_EXECUTOR_LISTEN, RUNTARA_EXECUTOR_ADVERTISE_URL,
 //!     RUNTARA_EXECUTOR_MAX_RUNS, RUNTARA_EXECUTOR_NAME, RUNTARA_EXECUTOR_PULL), and
 //!     RUNTARA_EXECUTOR_STATE_DIR     where compiled workflows are kept
-//!     RUNTARA_RUNNER_KVM_SANDBOX     Fenders' sandbox: fenders-shim, launch,
+//!     RUNTARA_RUNNER_KVM_SANDBOX     the sandbox: fenders-shim, launch,
 //!                                    runtime.elf, compile (and SHA256SUMS)
 //!     RUNTARA_RUNNER_KVM_HELPER_SOCKET  runtara-runner-kvm-helper's socket:
 //!                                    each run a uid of its own

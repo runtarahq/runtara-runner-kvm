@@ -29,7 +29,6 @@ jobs:
         run: |
           . ./revisions.env
           test "$(grep -c "rev = \"${RUNTARA_REF}\"" Cargo.toml)" -eq 1
-          test "${#FENDERS_SANDBOX_REF}" -eq 40
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -67,18 +66,6 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
-      - name: Fenders' sandbox, root's
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          bundle="fenders-sandbox-${FENDERS_SANDBOX_REF::12}.tar.gz"
-          gh release download dev -R runtarahq/fenders -p "$bundle" -p "$bundle.sha256" -D /tmp/sandbox
-          (cd /tmp/sandbox && sha256sum --check "$bundle.sha256")
-          sudo install -d -m 0755 -o root -g root /opt/fenders-sandbox
-          sudo tar -xzf "/tmp/sandbox/$bundle" -C /opt/fenders-sandbox --strip-components=1 \
-            --no-same-owner --no-same-permissions
-          sudo chmod 0755 /opt/fenders-sandbox/{fenders-shim,launch,runtime.elf,compile}
-          (cd /opt/fenders-sandbox && sha256sum --check SHA256SUMS)
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           target: wasm32-wasip2,x86_64-unknown-linux-musl
@@ -89,12 +76,15 @@ jobs:
             . -> target
             runtara -> target
       - run: cargo build --locked
-      - name: This repository's sandbox, over Fenders'
+      # The sandbox, built here and root's: the helper runs it as root.
+      - name: The sandbox, root's
         run: |
           sudo apt-get install -y musl-tools
-          scripts/build-sandbox.sh /tmp/built
-          sudo install -m 0755 -o root -g root /tmp/built/fenders-shim /tmp/built/launch /tmp/built/compile /tmp/built/runtime.elf /opt/fenders-sandbox/
-          (cd /opt/fenders-sandbox && sudo sha256sum fenders-shim launch runtime.elf compile | sudo tee SHA256SUMS)
+          scripts/build-sandbox.sh /tmp/sandbox
+          sudo install -d -m 0755 -o root -g root /opt/fenders-sandbox
+          sudo install -m 0755 -o root -g root /tmp/sandbox/{fenders-shim,launch,runtime.elf,compile} /opt/fenders-sandbox/
+          sudo install -m 0444 -o root -g root /tmp/sandbox/SHA256SUMS /opt/fenders-sandbox/
+          (cd /opt/fenders-sandbox && sha256sum --check SHA256SUMS)
       - name: The helper, as root
         run: |
           sudo install -m 0755 -o root -g root target/debug/runtara-runner-kvm-helper /usr/local/bin/

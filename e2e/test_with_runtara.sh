@@ -6,7 +6,7 @@
 #   e2e/test_with_runtara.sh RUNTARA_CHECKOUT SANDBOX_DIR [suite ...]
 #
 # RUNTARA_CHECKOUT is runtara at RUNTARA_REF (revisions.env); SANDBOX_DIR
-# holds Fenders' sandbox (fenders-shim, launch, runtime.elf, compile). Needs
+# holds the sandbox (scripts/build-sandbox.sh builds it). Needs
 # /dev/kvm, a systemd user manager, and what runtara's suites need: Postgres
 # (POSTGRES_PASSWORD or PGPASSWORD), docker, and the agent components, which
 # this builds there first.

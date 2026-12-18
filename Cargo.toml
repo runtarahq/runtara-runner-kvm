@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/runtarahq/runtara-runner-kvm"
-description = "A runtara runner: each workflow run in a KVM virtual machine of its own, by Fenders' sandbox, on runtara's executor protocol"
+description = "A runtara runner: each workflow run in a KVM virtual machine of its own, on runtara's executor protocol"
 publish = false
 
 # runtara's crates are not published: they come from its repository, at the

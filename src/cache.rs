@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The workflows this runner holds: each component fetched over the run
 //! channel when a run of it is first placed, checked against its digest,
-//! compiled once by Fenders' `compile` for the sandbox's runtime, and kept.
+//! compiled once by the sandbox's `compile` for its runtime, and kept.
 //!
 //! Kept per tenant and per `compile` (by its digest): a VM loads compiled
 //! code without checking it, so one tenant's workflow must never become what

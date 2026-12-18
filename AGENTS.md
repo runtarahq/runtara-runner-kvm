@@ -34,8 +34,9 @@ Fenders' sandbox (`fenders-shim`, per its run contract,
 ## Verification
 
 - `cargo fmt --all -- --check`
-- `cargo clippy --all-targets --locked -- -D warnings`
-- `cargo test --locked`
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`
+- `cargo test --workspace --locked`
+- `scripts/build-sandbox.sh OUT`: on Linux x86-64, with the musl target
 - `e2e/test_with_runtara.sh RUNTARA_CHECKOUT SANDBOX_DIR`: on Linux x86-64
   with `/dev/kvm` and a systemd user manager, with Postgres and docker as
   runtara's suites need.

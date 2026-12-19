@@ -105,9 +105,13 @@ impl Cache {
         std::fs::write(&source, &bytes).map_err(internal)?;
         let result = tokio::time::timeout(
             COMPILE_TIMEOUT,
+            // It confines itself before it reads the component (compile/):
+            // here, it is given nothing of the runner's but its two paths.
             tokio::process::Command::new(&self.compile)
                 .arg(&source)
                 .arg(&output)
+                .env_clear()
+                .current_dir(&work)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::piped())

@@ -9,9 +9,10 @@
 //! On the endpoint, under each run's prefix (`/r/<lease>`):
 //! - `POST /v1/run/output`: the guest's output (the shim's batches), kept as
 //!   the run's standard error;
-//! - `POST /v1/run/outcome` from the shim itself (its idempotency key says
-//!   so): the failed outcome of a run whose guest posted none, kept as how
-//!   the run ended, for the SDK to post as every runner's is posted;
+//! - `POST /v1/run/outcome` from the shim itself (its `runtara-kvm-shim`
+//!   header says so, which the shim drops from every guest call): the
+//!   failed outcome of a run whose guest posted none, kept as how the run
+//!   ended, for the SDK to post as every runner's is posted;
 //! - `/v1/run/egress` and `/v1/run/http/...`: refused. Guests reach the
 //!   platform only through the workflow API;
 //! - any other `/v1/...`: relayed, as the guest's workflow API call.
@@ -32,10 +33,17 @@ use sha2::{Digest, Sha256};
 
 /// The largest call body taken from a shim.
 const REQUEST_LIMIT: usize = 4 * 1024 * 1024;
+/// The connections the endpoint holds at once, every run's together; more
+/// wait to be accepted. A shim holds a few.
+const MAX_CONNECTIONS: usize = 1024;
+/// How long a connection has to finish its TLS handshake.
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The guest output kept per run, as runtara's own runner keeps.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
-/// How the shim marks the failed outcome it posts itself.
-const SHIM_OUTCOME_KEY: &str = "runtara-kvm-shim-outcome-";
+/// How the shim marks the failed outcome it posts itself: a header it
+/// drops from every call its guest makes (shim/src/relay.rs), so a guest
+/// cannot set it. Not the idempotency key, which a guest's call keeps.
+const SHIM_HEADER: &str = "runtara-kvm-shim";
 
 type Body = UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -106,14 +114,26 @@ impl Endpoint {
         let address = listener.local_addr().map_err(|error| error.to_string())?;
         let sides: Sides = Arc::default();
         let serving = sides.clone();
+        // Any local process can connect to loopback: what it may hold of
+        // the runner is bounded, connections and the time a handshake takes.
+        // A call is answered only with a lease's bearer.
+        let open = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
         tokio::spawn(async move {
             loop {
+                let Ok(permit) = open.clone().acquire_owned().await else {
+                    return;
+                };
                 let Ok((stream, _)) = listener.accept().await else {
+                    // Out of descriptors, say: not a loop that spins.
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     continue;
                 };
                 let (acceptor, sides) = (acceptor.clone(), serving.clone());
                 tokio::spawn(async move {
-                    let Ok(stream) = acceptor.accept(stream).await else {
+                    let _permit = permit;
+                    let Ok(Ok(stream)) =
+                        tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await
+                    else {
                         return;
                     };
                     let service = hyper::service::service_fn(move |request| {
@@ -253,6 +273,13 @@ fn authorized(headers: &HeaderMap, bearer: &[u8; 32]) -> bool {
         == 0
 }
 
+/// Whether a call is the shim's own (see [`SHIM_HEADER`]).
+fn shims_own(headers: &HeaderMap) -> bool {
+    headers
+        .get(SHIM_HEADER)
+        .is_some_and(|value| value == "outcome")
+}
+
 /// `/r/<lease>/<rest>`: the lease and the rest, with its query.
 fn split(path_and_query: &str) -> Option<(&str, &str)> {
     let rest = path_and_query.strip_prefix("/r/")?;
@@ -290,14 +317,7 @@ async fn handle(request: Request<Incoming>, sides: &Sides) -> Response<Body> {
     if path == "/v1/run/egress" || path == "/v1/run/http" || path.starts_with("/v1/run/http/") {
         return answer(StatusCode::NOT_FOUND, "{}");
     }
-    if path == "/v1/run/outcome"
-        && method == Method::POST
-        && parts
-            .headers
-            .get("idempotency-key")
-            .and_then(|key| key.to_str().ok())
-            .is_some_and(|key| key.starts_with(SHIM_OUTCOME_KEY))
-    {
+    if path == "/v1/run/outcome" && method == Method::POST && shims_own(&parts.headers) {
         let outcome: Value = serde_json::from_slice(&body).unwrap_or_default();
         *lock(&side.outcome) = Some(ShimOutcome {
             code: outcome["code"]
@@ -361,6 +381,7 @@ async fn relay(
         if !matches!(
             name.as_str(),
             "authorization"
+                | SHIM_HEADER
                 | "host"
                 | "connection"
                 | "keep-alive"
@@ -395,6 +416,21 @@ mod tests {
         );
         assert_eq!(split("/v1/run/outcome"), None);
         assert_eq!(split("/r/abc"), None);
+    }
+
+    #[test]
+    fn only_the_shims_header_marks_its_outcome_not_an_idempotency_key() {
+        let with = |name: &'static str, value: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(name, value.parse().unwrap());
+            headers
+        };
+        assert!(shims_own(&with(SHIM_HEADER, "outcome")));
+        assert!(!shims_own(&with(
+            "idempotency-key",
+            "runtara-kvm-shim-outcome-e-1-1"
+        )));
+        assert!(!shims_own(&HeaderMap::new()));
     }
 
     #[test]

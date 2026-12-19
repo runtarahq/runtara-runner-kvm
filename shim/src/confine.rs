@@ -481,17 +481,18 @@ pub fn vmm(launch: &Path) -> Result<i64> {
 /// VMM. So:
 ///
 /// - no new privileges, and no capabilities;
-/// - Landlock: the filesystem read-only (nothing created, written, removed
-///   or executed), TCP connections only to `ports`, no TCP listening, no
-///   abstract Unix socket of another domain. Signals are not scoped: its
-///   VMM, started before this, is not in its domain;
+/// - Landlock: `readable` read-only and the rest of the filesystem not at
+///   all (nothing created, written, removed or executed; no other run's or
+///   tenant's file read), TCP connections only to `ports`, no TCP
+///   listening, no abstract Unix socket of another domain. Signals are not
+///   scoped: its VMM, started before this, is not in its domain;
 /// - seccomp: what such a process has no use for is refused (see
 ///   [`SHIM_REFUSED`]), with every other call allowed. An allowlist, as the
 ///   compiler and the VMM have, would be tighter; the shim is an async
 ///   runtime with TLS, and what that calls changes with its dependencies.
 ///
 /// Call it in the shim's single thread, before any other is started.
-pub fn shim(ports: &[u16]) -> Result<i64> {
+pub fn shim(ports: &[u16], readable: &[PathBuf]) -> Result<i64> {
     if std::fs::read_dir("/proc/self/task")
         .map_err(|error| format!("/proc/self/task: {error}"))?
         .count()
@@ -502,8 +503,11 @@ pub fn shim(ports: &[u16]) -> Result<i64> {
     let library =
         unsafe { Library::new("libseccomp.so.2") }.map_err(|_| "libseccomp is required")?;
     privileges()?;
-    // READ_FILE and READ_DIR, everywhere; nothing else, anywhere.
-    let abi = landlock_scoped(&[(PathBuf::from("/"), 4 | 8)], &[], ports, 1)?;
+    // READ_FILE and READ_DIR, under `readable` alone; nothing else,
+    // anywhere. Everything else it uses (its libraries, the run's
+    // credential and trust) it opened or read before this.
+    let paths: Vec<_> = readable.iter().map(|path| (path.clone(), 4 | 8)).collect();
+    let abi = landlock_scoped(&paths, &[], ports, 1)?;
     seccomp_refusing(&library)?;
     Ok(abi)
 }

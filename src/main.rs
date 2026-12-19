@@ -15,7 +15,8 @@
 //!     RUNTARA_EXECUTOR_MAX_RUNS, RUNTARA_EXECUTOR_NAME, RUNTARA_EXECUTOR_PULL), and
 //!     RUNTARA_EXECUTOR_STATE_DIR     where compiled workflows are kept
 //!     RUNTARA_RUNNER_KVM_SANDBOX     the sandbox: shim, launch,
-//!                                    runtime.elf, compile (and SHA256SUMS)
+//!                                    runtime.elf, compile, and SHA256SUMS
+//!                                    naming each (required, checked at start)
 //!     RUNTARA_RUNNER_KVM_HELPER_SOCKET  runtara-runner-kvm-helper's socket:
 //!                                    each run a uid of its own
 //!     RUNTARA_RUNNER_KVM_MIN_FREE_MIB  free space a workflow is compiled with
@@ -50,24 +51,60 @@ fn check_host(sandbox: &Sandbox, rootless: bool) -> Result<(), String> {
         .write(true)
         .open("/dev/kvm")
         .map_err(|error| format!("/dev/kvm: {error} (the runner's user needs the kvm group)"))?;
+    // Nobody but root or this runner's user may change what runs: `compile`
+    // runs as this user, on tenants' bytes; the rest the helper (or, rootless,
+    // this user) starts.
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    // SAFETY: getegid has no preconditions.
+    let my_group = unsafe { libc::getegid() };
+    let unchangeable = |path: &Path, what: &str| -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata =
+            std::fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        // Its group may write only if that group is this runner's own.
+        let writable_by_others = metadata.mode() & 0o002 != 0
+            || (metadata.mode() & 0o020 != 0 && metadata.gid() != my_group);
+        if (metadata.uid() != 0 && metadata.uid() != me) || writable_by_others {
+            return Err(format!(
+                "the sandbox's {what} must be root's or this runner's, and writable by no other user"
+            ));
+        }
+        Ok(())
+    };
+    unchangeable(&sandbox.dir, "directory")?;
     for file in Sandbox::FILES {
         let path = sandbox.dir.join(file);
         if !path.is_file() {
             return Err(format!("the sandbox has no {}", path.display()));
         }
+        unchangeable(&path, file)?;
     }
+    // Every file is checked against SHA256SUMS, which must name them all.
     let sums = sandbox.dir.join("SHA256SUMS");
-    if let Ok(sums) = std::fs::read_to_string(&sums) {
-        for line in sums.lines() {
-            let Some((digest, file)) = line.split_once("  ") else {
-                continue;
-            };
-            let bytes = std::fs::read(sandbox.dir.join(file))
-                .map_err(|error| format!("the sandbox's {file}: {error}"))?;
-            if cache::hex(&Sha256::digest(bytes)) != digest {
-                return Err(format!("the sandbox's {file} is not what SHA256SUMS says"));
-            }
+    let sums = std::fs::read_to_string(&sums).map_err(|error| {
+        format!(
+            "{}: {error} (the sandbox is checked against it)",
+            sums.display()
+        )
+    })?;
+    let mut checked = Vec::new();
+    for line in sums.lines() {
+        let Some((digest, file)) = line.split_once("  ") else {
+            continue;
+        };
+        if !Sandbox::FILES.contains(&file) {
+            return Err(format!("SHA256SUMS names {file}, not a sandbox file"));
         }
+        let bytes = std::fs::read(sandbox.dir.join(file))
+            .map_err(|error| format!("the sandbox's {file}: {error}"))?;
+        if cache::hex(&Sha256::digest(bytes)) != digest {
+            return Err(format!("the sandbox's {file} is not what SHA256SUMS says"));
+        }
+        checked.push(file);
+    }
+    if let Some(file) = Sandbox::FILES.iter().find(|file| !checked.contains(file)) {
+        return Err(format!("SHA256SUMS does not name the sandbox's {file}"));
     }
     if !rootless {
         return Ok(());
@@ -82,6 +119,19 @@ fn check_host(sandbox: &Sandbox, rootless: bool) -> Result<(), String> {
             "the user's systemd manager is {}: runs are started in scopes it delegates \
              (loginctl enable-linger)",
             state.trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses `path` if its mode grants anything `allowed` does not.
+fn mode_at_most(path: &Path, allowed: u32, what: &str) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path).map_err(|error| format!("{what}: {error}"))?;
+    if metadata.mode() & 0o777 & !allowed != 0 {
+        return Err(format!(
+            "{what} is mode {:o}: it may be at most {allowed:o}",
+            metadata.mode() & 0o777
         ));
     }
     Ok(())
@@ -117,10 +167,44 @@ async fn serve() -> Result<(), String> {
         // SAFETY: set before any thread that reads the environment.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", format!("/run/user/{uid}")) };
     }
+    // What it writes is its own: tenants' workflows, compiled and not, and
+    // anything the SDK keeps. A run's uid is given its workflow by the
+    // helper, never by reading the runner's state.
+    // SAFETY: umask has no preconditions.
+    unsafe { libc::umask(0o077) };
+    // Descriptors up to the hard limit: each run's shim holds connections
+    // to the run channel, which bounds them itself.
+    // SAFETY: getrlimit and setrlimit on a limit they read and write.
+    unsafe {
+        let mut files: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut files) == 0 && files.rlim_cur < files.rlim_max
+        {
+            files.rlim_cur = files.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &files);
+        }
+    }
+    if let Some(tls) = var("RUNTARA_EXECUTOR_TLS_DIR") {
+        // Its key is the runner's alone, and no other user may replace it.
+        mode_at_most(Path::new(&tls), 0o775, "RUNTARA_EXECUTOR_TLS_DIR")?;
+        let key = Path::new(&tls).join("tls.key");
+        if key.exists() {
+            mode_at_most(&key, 0o600, "RUNTARA_EXECUTOR_TLS_DIR's tls.key")?;
+        }
+    }
     let config = NodeConfig::from_env()?;
     let state: PathBuf = var("RUNTARA_EXECUTOR_STATE_DIR")
         .ok_or("RUNTARA_EXECUTOR_STATE_DIR is required")?
         .into();
+    std::fs::create_dir_all(&state).map_err(|error| format!("{}: {error}", state.display()))?;
+    // Absolute: `compile` runs in a directory of its own, given paths here.
+    let state = state
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", state.display()))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("{}: {error}", state.display()))?;
+    }
     let sandbox = Sandbox {
         dir: var("RUNTARA_RUNNER_KVM_SANDBOX")
             .ok_or("RUNTARA_RUNNER_KVM_SANDBOX is required")?

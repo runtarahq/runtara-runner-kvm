@@ -17,7 +17,8 @@ Version 2.0:
 
   engine/   from crates/fenders-runtime-limits, and the Wasmtime
             configuration of crates/fenders-component and runtime/guest
-  compile/  from crates/fenders-component
+  compile/  from crates/fenders-component, and its confinement from
+            crates/fenders-node, as the shim's is
   guest/    from runtime/guest
   vmm/      from runtime/native (launch, the VMM, and the guest's vDSO)
   shim/     from crates/fenders-shim, with the parts of crates/fenders-node

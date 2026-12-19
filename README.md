@@ -27,10 +27,16 @@ cut to what this runner runs (`NOTICE`).
   the shim's report into how the run ended. Guests have no network of their
   own: the shim takes no network field, the guest runtime reaches nothing but
   its host origin, `launch` gives it no socket and no file, and the VMM's
-  confinement (and, under the helper, its cgroup) allows it none.
+  confinement (and, under the helper, its cgroup) allows it none. The shim
+  reads only its VM's cgroup, its memory is bounded by a cgroup of its own,
+  and under the helper the kernel lets it connect to its run channel and
+  nowhere else.
 - **Workflows are compiled once per tenant,** by `compile`,
-  and kept per tenant and per `compile`. What is held for a tenant goes when
-  the runner stops serving it.
+  and kept per tenant and per `compile`, in the runner's own state
+  (0700; it runs with umask 077). What is held for a tenant goes when
+  the runner stops serving it. `compile` confines itself before it reads a
+  component: no path and no network once its two files are open, no new
+  privileges, its memory, processor time and output bounded.
 - **runtara's executor protocol:** it listens for placements, or asks for
   them (`RUNTARA_EXECUTOR_PULL=true`), and serves only the tenants its
   servers' placement groups give it.
@@ -86,7 +92,7 @@ runtarahq/runtara-runner-process), and:
 | Variable | Meaning |
 |---|---|
 | `RUNTARA_EXECUTOR_STATE_DIR` | Where compiled workflows are kept |
-| `RUNTARA_RUNNER_KVM_SANDBOX` | The sandbox: `shim`, `launch`, `runtime.elf`, `compile`, and `SHA256SUMS`, which is checked |
+| `RUNTARA_RUNNER_KVM_SANDBOX` | The sandbox: `shim`, `launch`, `runtime.elf`, `compile`, and `SHA256SUMS` naming each, which is required and checked. The directory and its files are root's or the runner's, writable by no one else |
 | `RUNTARA_RUNNER_KVM_MIN_FREE_MIB` | Free space a workflow is fetched and compiled with (default 2048). Short of it, a run is refused as lost, and its server places it again elsewhere |
 | `RUNTARA_RUNNER_KVM_HELPER_SOCKET` | The helper's socket: each run a uid of its own |
 | `RUNTARA_RUNNER_KVM_ROOTLESS` | `true`, without a helper: every run as the runner's own user |

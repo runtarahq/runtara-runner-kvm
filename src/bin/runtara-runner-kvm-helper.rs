@@ -132,7 +132,7 @@ fn spec_for(
     let channel = &request["channel"];
     let endpoint = channel["endpoint"].as_str().ok_or("no endpoint")?;
     // The runner's own endpoint: on loopback, never elsewhere.
-    if !endpoint.starts_with("https://127.0.0.1:") {
+    if !loopback_endpoint(endpoint) {
         return Err("the channel is not the runner's loopback endpoint");
     }
     let credential = channel["credential"].as_str().ok_or("no credential")?;
@@ -157,6 +157,23 @@ fn spec_for(
         "gid": uid,
         "guest": guest,
     }))
+}
+
+/// Whether `endpoint` is a run's place on the runner's endpoint, exactly:
+/// `https://127.0.0.1:<port>/r/<lease>`. Not a prefix: `https://127.0.0.1:1@host/`
+/// names `host`, with `127.0.0.1:1` as its user.
+fn loopback_endpoint(endpoint: &str) -> bool {
+    let Some(rest) = endpoint.strip_prefix("https://127.0.0.1:") else {
+        return false;
+    };
+    let Some((port, lease)) = rest.split_once("/r/") else {
+        return false;
+    };
+    !port.is_empty()
+        && port.len() <= 5
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port != 0)
+        && valid_run(lease)
 }
 
 fn reply(stream: &UnixStream, message: Value) {
@@ -395,14 +412,16 @@ fn helper() -> Result<(), String> {
     let sandbox: PathBuf = var("RUNTARA_RUNNER_KVM_HELPER_SANDBOX")
         .ok_or("RUNTARA_RUNNER_KVM_HELPER_SANDBOX is required")?
         .into();
-    for file in ["shim", "launch", "runtime.elf"] {
+    // Root starts these, and the runner runs `compile`: nobody else may
+    // change them, or the directory that holds them.
+    for file in ["", "shim", "launch", "runtime.elf", "compile"] {
         let metadata = std::fs::metadata(sandbox.join(file))
             .map_err(|error| format!("the sandbox's {file}: {error}"))?;
-        // Root starts these: nobody else may change them.
         use std::os::unix::fs::MetadataExt;
         if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
             return Err(format!(
-                "the sandbox's {file} must be root's and not writable by others"
+                "the sandbox's {} must be root's and not writable by others",
+                if file.is_empty() { "directory" } else { file }
             ));
         }
     }
@@ -465,7 +484,8 @@ mod tests {
             "run": "0".repeat(32),
             "execution": "e-1",
             "generation": 1,
-            "channel": {"endpoint": "https://127.0.0.1:4000/r/x", "credential": "c",
+            "channel": {"endpoint": format!("https://127.0.0.1:4000/r/{}", "0".repeat(32)),
+                        "credential": "c",
                         "trust": {"ca_pem": "pem"}},
             "guest": {"mode": "command", "uid": 0},
         })
@@ -500,9 +520,22 @@ mod tests {
         let mut elsewhere = request();
         elsewhere["channel"]["endpoint"] = json!("https://10.0.0.1:4000/r/x");
         assert!(spec_for(&elsewhere, Path::new("/c"), Path::new("/s"), 61000).is_err());
-        let mut sneaky = request();
-        sneaky["channel"]["endpoint"] = json!("https://127.0.0.1.evil.example:4000/");
-        assert!(spec_for(&sneaky, Path::new("/c"), Path::new("/s"), 61000).is_err());
+        for sneaky in [
+            "https://127.0.0.1.evil.example:4000/",
+            "https://127.0.0.1:4000@evil.example/r/00000000000000000000000000000000",
+            "https://127.0.0.1:4000/r/00000000000000000000000000000000@evil.example",
+            "https://127.0.0.1:4000/r/00000000000000000000000000000000/../x",
+            "https://127.0.0.1:0/r/00000000000000000000000000000000",
+            "https://127.0.0.1:/r/00000000000000000000000000000000",
+            "https://127.0.0.1:4000/x/r/00000000000000000000000000000000",
+        ] {
+            let mut asked = request();
+            asked["channel"]["endpoint"] = json!(sneaky);
+            assert!(
+                spec_for(&asked, Path::new("/c"), Path::new("/s"), 61000).is_err(),
+                "{sneaky}"
+            );
+        }
     }
 
     #[test]

@@ -9,10 +9,17 @@
 //! the code the guest runs, for the runtime's target. Nothing of the
 //! component is run: no Store is made.
 //!
+//! It is the first thing to parse a tenant's bytes, and is confined before
+//! it reads them (`confine`): no path, no network, no new privileges, its
+//! memory, time and output bounded.
+//!
 //! Derived from Fenders' `fenders-component` (Apache-2.0; see NOTICE).
+#[cfg(target_os = "linux")]
+mod confine;
+
 use anyhow::{Context, Result, ensure};
 use runtara_kvm_engine::{MAX_COMPONENT_BYTES, RUN_EXPORTS, TARGET};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::ExitCode;
 use wasmtime::component::{Component, Linker, ResourceTable, types::ComponentItem};
 use wasmtime::{Engine, OptLevel};
@@ -98,13 +105,23 @@ fn run() -> Result<()> {
     let [input, output] = args.as_slice() else {
         anyhow::bail!("usage: compile INPUT OUTPUT");
     };
+    // Both opened before it is confined: from then on it reaches no path.
+    let input =
+        std::fs::File::open(input).with_context(|| format!("{}", input.to_string_lossy()))?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)
+        .with_context(|| format!("{}", output.to_string_lossy()))?;
+    #[cfg(target_os = "linux")]
+    confine::compiler()?;
     let mut wasm = Vec::new();
-    std::fs::File::open(input)
-        .with_context(|| format!("{}", input.to_string_lossy()))?
+    input
         .take(MAX_COMPONENT_BYTES as u64 + 1)
         .read_to_end(&mut wasm)?;
     let compiled = compile(&wasm)?;
-    std::fs::write(output, compiled).with_context(|| format!("{}", output.to_string_lossy()))
+    output.write_all(&compiled)?;
+    Ok(())
 }
 
 fn main() -> ExitCode {

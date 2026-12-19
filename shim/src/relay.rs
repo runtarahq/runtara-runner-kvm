@@ -39,6 +39,11 @@ pub const CONCURRENCY: usize = 16;
 pub const OUTCOME_PATH: &str = "/v1/run/outcome";
 /// The header that carries a run's trace id on every call.
 pub const TRACE_HEADER: &str = "runtara-trace-id";
+/// The header that marks a call as the shim's own, not the guest's: the
+/// runner's endpoint takes a failed outcome carrying it as the shim's
+/// report. A guest's is always dropped ([`filtered`]), so a guest cannot
+/// pass its post off as the shim's.
+pub const SHIM_HEADER: &str = "runtara-kvm-shim";
 
 pub struct Relay {
     pub upstream: Upstream,
@@ -70,6 +75,7 @@ fn dropped(name: &HeaderName) -> bool {
             | "content-length"
     ) || name.starts_with("runtara-binding-")
         || name == TRACE_HEADER
+        || name == SHIM_HEADER
 }
 
 fn filtered(headers: &HeaderMap) -> HeaderMap {
@@ -462,7 +468,8 @@ mod tests {
             ("runtara-trace-id", "spoofed"),
             ("connection", "close"),
             ("runtara-outcome", "completed"),
-            ("idempotency-key", "k-1"),
+            ("idempotency-key", "runtara-kvm-shim-outcome-e-1"),
+            ("runtara-kvm-shim", "outcome"),
         ] {
             headers.insert(
                 HeaderName::from_static(name),

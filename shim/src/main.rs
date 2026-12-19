@@ -99,6 +99,23 @@ fn main() {
     std::process::exit(code);
 }
 
+/// The run channel's address: an IPv4 address and a port, as the runner's
+/// endpoint on loopback is.
+fn channel_address(endpoint: &url::Url) -> Result<std::net::SocketAddrV4> {
+    let Some(url::Host::Ipv4(ip)) = endpoint.host() else {
+        return Err("spec: the run channel is not an IPv4 address".into());
+    };
+    let port = endpoint
+        .port_or_known_default()
+        .ok_or("spec: the run channel has no port")?;
+    Ok(std::net::SocketAddrV4::new(ip, port))
+}
+
+/// The shim's own memory bound: its calls in flight
+/// ([`relay::CONCURRENCY`] bodies of at most 4 MiB), its output queue, and
+/// its runtime, with room to spare.
+const SHIM_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
+
 /// The run's cgroup: the one the shim was started in.
 fn own_cgroup() -> Result<PathBuf> {
     let text = fs::read_to_string("/proc/self/cgroup").map_err(os("reading /proc/self/cgroup"))?;
@@ -114,7 +131,7 @@ fn own_cgroup() -> Result<PathBuf> {
 
 /// Makes `<cgroup>/shim` (holding the shim) and `<cgroup>/vm` (for the VMM,
 /// with the run's limits). The run's cgroup must hold nothing else.
-fn cgroup_leaves(cgroup: &Path, guest: &spec::Guest) -> Result<PathBuf> {
+fn cgroup_leaves(cgroup: &Path, guest: &spec::Guest) -> Result<(PathBuf, PathBuf)> {
     let (shim, vm) = (cgroup.join("shim"), cgroup.join("vm"));
     fs::create_dir(&shim).map_err(os("creating the shim cgroup (one shim per run)"))?;
     fs::write(shim.join("cgroup.procs"), std::process::id().to_string())
@@ -134,6 +151,17 @@ fn cgroup_leaves(cgroup: &Path, guest: &spec::Guest) -> Result<PathBuf> {
     fs::write(cgroup.join("cgroup.subtree_control"), wanted.join(" ")).map_err(os(
         "enabling controllers (is the shim alone in its run's cgroup?)",
     ))?;
+    // The shim holds what its guest sends it (calls being relayed, output
+    // being delivered) outside the VM's memory: its own leaf has a bound
+    // too, well over what those take at most.
+    for (name, value) in [
+        ("memory.max", SHIM_MEMORY_BYTES.to_string()),
+        ("memory.swap.max", "0".to_owned()),
+        ("pids.max", "64".to_owned()),
+    ] {
+        fs::write(shim.join(name), value)
+            .map_err(|error| format!("limiting the shim cgroup ({name}): {error}"))?;
+    }
     fs::create_dir(&vm).map_err(os("creating the vm cgroup"))?;
     for (name, value) in [
         ("cpu.max", format!("{} 100000", guest.cpu_percent * 1000)),
@@ -151,7 +179,7 @@ fn cgroup_leaves(cgroup: &Path, guest: &spec::Guest) -> Result<PathBuf> {
             format!("limiting the vm cgroup ({name}): {error}; its cpu, memory and pids controllers must be enabled")
         })?;
     }
-    Ok(vm)
+    Ok((shim, vm))
 }
 
 fn inheritable(fd: RawFd) -> Result<()> {
@@ -460,7 +488,7 @@ fn start(spec: &Spec) -> Result<Started> {
     let component = fs::File::open(&spec.component).map_err(os("opening the component"))?;
     let env = environment(&spec.guest.environment)?;
     let (guest_end, shim_end) = UnixStream::pair().map_err(os("socketpair"))?;
-    let vm = cgroup_leaves(&own_cgroup()?, &spec.guest)?;
+    let (shim_cgroup, vm) = cgroup_leaves(&own_cgroup()?, &spec.guest)?;
     // The guest's output and the launcher's own messages each go to a pipe
     // of their own: what the launcher says when it ends a guest (an exit it
     // did not expect, a pointer outside the guest) is in the shim's log.
@@ -520,6 +548,10 @@ fn start(spec: &Spec) -> Result<Started> {
     // that takes root; a shim without it has its VMM's confinement alone.
     if root {
         destinations::none(&vm).map_err(os("refusing the VM every destination"))?;
+        // And the shim reaches its run channel, and nowhere else.
+        let channel = channel_address(&spec.channel.endpoint)?;
+        destinations::only(&shim_cgroup, channel)
+            .map_err(os("holding the shim to its run channel"))?;
     }
     let mut child = command.spawn().map_err(os("starting the VMM"))?;
     // Only the VMM keeps these, so the pipes and the stream end with it.
@@ -544,7 +576,9 @@ fn finish(spec: &Spec, started: std::result::Result<Started, String>) -> i32 {
     // is confined to that before it starts a thread or reads anything the
     // guest sent. It reaches its run channel's port, and nothing else.
     let port = spec.channel.endpoint.port_or_known_default().unwrap_or(443);
-    if let Err(error) = confine::shim(&[port]) {
+    // It reads the VM's cgroup (how the run ended), and no other file.
+    let readable: Vec<PathBuf> = started.iter().map(|started| started.vm.clone()).collect();
+    if let Err(error) = confine::shim(&[port], &readable) {
         tracing::error!("confining the shim: {error}");
         if let Ok(mut started) = started {
             let _ = started.child.kill();
@@ -872,6 +906,11 @@ async fn post_failed(spec: &Spec, relay: &relay::Relay, end: &End) -> bool {
         HeaderValue::from_static("failed"),
     );
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    // The shim's own: a guest's request never carries this header.
+    headers.insert(
+        HeaderName::from_static(relay::SHIM_HEADER),
+        HeaderValue::from_static("outcome"),
+    );
     if let Ok(key) = HeaderValue::from_str(&format!(
         "runtara-kvm-shim-outcome-{}-{}",
         spec.run.execution, spec.run.generation
